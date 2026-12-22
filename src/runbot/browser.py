@@ -4,8 +4,10 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from playwright.sync_api import Download, Page, sync_playwright
+if TYPE_CHECKING:
+    from playwright.sync_api import Download, Page
 
 DEFAULT_CHANNEL = "msedge"
 
@@ -32,6 +34,9 @@ def open_browser(
     manual login (`runbot browser login`). It is separate from the profile the
     person browses with every day.
     """
+    # Imported here so that commands which never open a browser start fast.
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
             default_profile_dir(channel), channel=channel, headless=headless

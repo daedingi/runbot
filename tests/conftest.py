@@ -1,11 +1,18 @@
 import http.server
+import json
+import subprocess
+import sys
 import threading
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
+from typing import Any, Protocol
 
 import pytest
+
+SEED_ROWS = [["김철수", "1500"], ["이영희", "2300"]]
 
 
 @dataclass
@@ -14,6 +21,75 @@ class Site:
 
     url: str
     visits: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Program:
+    """The fake ledger program (see fake_program.py), running in its own process."""
+
+    title: str
+    state_file: Path
+    process: subprocess.Popen[str]
+
+    def close(self) -> None:
+        """End the program, as if the person had closed it."""
+        self.process.terminate()
+        self.process.wait(timeout=5)
+
+    def rows(self) -> list[list[str]]:
+        """The rows the program itself holds."""
+        rows: list[list[str]] = self._state()["rows"]
+        return rows
+
+    def fields(self) -> dict[str, str]:
+        """The text the program itself has in its 이름 and 금액 boxes."""
+        fields: dict[str, str] = self._state()["fields"]
+        return fields
+
+    def _state(self) -> dict[str, Any]:
+        state: dict[str, Any] = json.loads(self.state_file.read_text(encoding="utf-8"))
+        return state
+
+
+class StartProgram(Protocol):
+    def __call__(
+        self, title: str | None = None, *, extras: bool = False
+    ) -> Program: ...
+
+
+@pytest.fixture
+def start_program(tmp_path: Path) -> Iterator[StartProgram]:
+    """Start fake programs, each holding SEED_ROWS; all are closed after the test."""
+    programs: list[Program] = []
+
+    def start(title: str | None = None, *, extras: bool = False) -> Program:
+        title = title or f"Runbot 시험 장부 {uuid.uuid4().hex[:8]}"
+        state_file = tmp_path / f"program-{len(programs)}.json"
+        command = [
+            sys.executable,
+            str(Path(__file__).with_name("fake_program.py")),
+            title,
+            str(state_file),
+            json.dumps(SEED_ROWS),
+        ]
+        process = subprocess.Popen(
+            [*command, "extras"] if extras else command,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        programs.append(Program(title, state_file, process))
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "ready"
+        return programs[-1]
+
+    yield start
+    for program in programs:
+        program.close()
+
+
+@pytest.fixture
+def program(start_program: StartProgram) -> Program:
+    return start_program()
 
 
 @pytest.fixture(autouse=True)

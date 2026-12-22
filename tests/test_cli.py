@@ -1,6 +1,10 @@
-"""The command line, exercised with a real headless browser against a local site."""
+"""The command line, exercised against a local site and a small real program."""
 
 import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -9,7 +13,7 @@ from runbot.browser import open_browser
 from runbot.cli import build_parser, main
 
 if TYPE_CHECKING:
-    from conftest import Site
+    from conftest import Program, Site
 
 
 def test_no_command_lists_what_runbot_can_do(
@@ -18,6 +22,20 @@ def test_no_command_lists_what_runbot_can_do(
     assert main([]) == 0
 
     assert "browser" in capsys.readouterr().out
+
+
+def test_a_command_loads_only_the_library_it_uses() -> None:
+    # A fresh process, because other tests have already loaded the libraries here.
+    code = (
+        "import sys; from runbot.cli import main; main([]); "
+        "print([lib for lib in ('playwright', 'pywinauto') if lib in sys.modules])"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.splitlines()[-1] == "[]"
 
 
 def test_browser_check_reports_the_browser_it_controls(
@@ -74,5 +92,79 @@ def test_browser_login_fails_cleanly_without_a_keyboard(
     monkeypatch.setattr("builtins.input", no_keyboard)
 
     assert main(["browser", "login", site.url + "/login", "--headless"]) == 1
+
+    assert capsys.readouterr().err
+
+
+def test_desktop_inspect_lists_the_controls_of_a_window(
+    program: Program, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["desktop", "inspect", program.title]) == 0
+
+    assert "추가" in capsys.readouterr().out
+
+
+def test_desktop_read_prints_the_table_as_csv(
+    program: Program, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["desktop", "read", program.title]) == 0
+
+    assert capsys.readouterr().out == "이름,금액\n김철수,1500\n이영희,2300\n"
+
+
+def test_desktop_read_saves_the_table_where_asked(
+    program: Program, tmp_path: Path
+) -> None:
+    target = tmp_path / "장부.csv"
+
+    assert main(["desktop", "read", program.title, "--csv", str(target)]) == 0
+
+    saved = "\ufeff이름,금액\r\n김철수,1500\r\n이영희,2300\r\n"
+    assert target.read_bytes() == saved.encode()
+
+
+def test_desktop_fill_only_previews_unless_told_to_write(
+    program: Program, tmp_path: Path
+) -> None:
+    rows = tmp_path / "rows.csv"
+    rows.write_text("이름,금액\n홍길동,9900\n", encoding="utf-8")
+
+    assert main(["desktop", "fill", program.title, str(rows), "--press", "추가"]) == 0
+
+    assert program.rows() == [["김철수", "1500"], ["이영희", "2300"]]
+    assert program.fields() == {"이름": "", "금액": ""}
+
+
+def test_desktop_fill_enters_the_rows_when_told_to_write(
+    program: Program, tmp_path: Path
+) -> None:
+    rows = tmp_path / "rows.csv"
+    rows.write_text("이름,금액\n홍길동,9900\n", encoding="utf-8")
+    command = ["desktop", "fill", program.title, str(rows), "--press", "추가"]
+
+    assert main([*command, "--write"]) == 0
+
+    assert program.rows() == [
+        ["김철수", "1500"],
+        ["이영희", "2300"],
+        ["홍길동", "9900"],
+    ]
+
+
+def test_desktop_fill_refuses_a_file_with_no_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = tmp_path / "rows.csv"
+    rows.write_text("이름,금액\n", encoding="utf-8")
+
+    assert main(["desktop", "fill", "아무 창", str(rows), "--press", "추가"]) == 1
+
+    assert capsys.readouterr().err
+
+
+def test_desktop_command_fails_cleanly_when_the_window_is_not_open(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["desktop", "inspect", f"없는 창 {uuid.uuid4().hex}"]) == 1
 
     assert capsys.readouterr().err
