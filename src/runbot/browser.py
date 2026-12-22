@@ -1,15 +1,42 @@
 """Browser automation base: drives the installed browser with a profile Runbot owns."""
 
+import contextlib
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from runbot.errors import RunbotError
+
 if TYPE_CHECKING:
     from playwright.sync_api import Download, Page
 
 DEFAULT_CHANNEL = "msedge"
+
+# Tables a person can see: real <table> elements, and ones built from other
+# elements that declare themselves a table or grid.
+_TABLES = (
+    "table:visible:not([role=presentation]):not([role=none]), "
+    "[role=table]:visible, [role=grid]:visible"
+)
+# A table's name is its label or, failing that, its caption.
+_TABLE_NAMES = """elements => elements.map(element => {
+    const labelledBy = (element.getAttribute("aria-labelledby") || "").split(/\\s+/)
+        .map(id => document.getElementById(id)).filter(Boolean)
+        .map(node => node.innerText).join(" ");
+    const caption = element.caption ? element.caption.innerText : "";
+    return (element.getAttribute("aria-label") || labelledBy || caption).trim();
+})"""
+_TABLE_CELLS = """element => {
+    const text = node => node.innerText.replace(/\\s+/g, " ").trim();
+    if (element instanceof HTMLTableElement) {
+        return Array.from(element.rows, row => Array.from(row.cells, text));
+    }
+    const cells = "[role=columnheader], [role=rowheader], [role=cell], [role=gridcell]";
+    return Array.from(element.querySelectorAll("[role=row]"), row =>
+        Array.from(row.querySelectorAll(cells), text));
+}"""
 
 
 def default_profile_dir(channel: str = DEFAULT_CHANNEL) -> Path:
@@ -45,6 +72,45 @@ def open_browser(
             yield context.pages[0]
         finally:
             context.close()
+
+
+def read_table(
+    page: Page, table: str | None = None, *, timeout: float = 10.0
+) -> list[list[str]]:
+    """Return the rows of a table on the page as text, header row first.
+
+    `table` is the table's name (its caption or label), needed only when the
+    page shows several. Pages often draw a table first and fetch its rows
+    afterwards, so this waits for the page to stop loading before it reads.
+    """
+    from playwright.sync_api import TimeoutError as StillLoading
+
+    # A page that keeps talking to its server never goes quiet; read it anyway.
+    with contextlib.suppress(StillLoading):
+        page.wait_for_load_state("networkidle", timeout=timeout * 1000)
+
+    tables = page.locator(_TABLES)
+    names: list[str] = tables.evaluate_all(_TABLE_NAMES)
+    wanted = [
+        index for index, name in enumerate(names) if table is None or name == table
+    ]
+    if len(wanted) != 1:
+        raise RunbotError(_which_table(names, table, found=len(wanted)))
+    rows: list[list[str]] = tables.nth(wanted[0]).evaluate(_TABLE_CELLS)
+    if not rows:
+        raise RunbotError("표에 행이 없습니다.")
+    return rows
+
+
+def _which_table(names: list[str], table: str | None, *, found: int) -> str:
+    if not names:
+        return "표: 이 페이지에 없습니다. 로그인이 필요한 페이지라면 먼저 로그인하세요."
+    listing = "\n".join(f"  {name or '(이름 없음)'}" for name in names)
+    if table is None:
+        return f"표: 여러 개가 있습니다. 읽을 표의 이름을 지정하세요.\n{listing}"
+    if found:
+        return f"표: '{table}'이라는 이름이 여러 개입니다."
+    return f"표: '{table}'에 맞는 것이 없습니다. 이 페이지에 있는 표:\n{listing}"
 
 
 def save_download(download: Download, folder: Path) -> Path:

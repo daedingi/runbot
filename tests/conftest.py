@@ -3,8 +3,10 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -17,10 +19,16 @@ SEED_ROWS = [["김철수", "1500"], ["이영희", "2300"]]
 
 @dataclass
 class Site:
-    """A local stand-in for a real website: it can log a visitor in and offer a file."""
+    """A local stand-in for a real website.
+
+    It can log a visitor in, offer a file, and show tables. All its data is made up.
+    """
 
     url: str
     visits: list[str] = field(default_factory=list)
+    # The /gated page shows its table only after this is set: the part a person
+    # plays by logging in or choosing what to look at.
+    gate: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass
@@ -100,8 +108,44 @@ def runbot_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
-@pytest.fixture
-def site() -> Iterator[Site]:
+TABLES_PAGE = """
+<table>
+  <caption>월별 매출</caption>
+  <thead><tr><th>월</th><th>매출</th></tr></thead>
+  <tbody id="sales"></tbody>
+</table>
+<div role="table" aria-label="재고">
+  <div role="row">
+    <span role="columnheader">품목</span> <span role="columnheader">수량</span>
+  </div>
+  <div role="row"><span role="cell">연필</span> <span role="cell">12</span></div>
+</div>
+<table aria-label="빈 표" style="width: 80px; height: 20px; border: 1px solid"></table>
+<script>
+  // The rows arrive after the page has loaded, as they do on a dashboard.
+  fetch("/sales.json").then(reply => reply.json()).then(rows => {
+    document.getElementById("sales").innerHTML = rows.map(row =>
+      "<tr>" + row.map(cell => "<td>" + cell + "</td>").join("") + "</tr>").join("");
+  });
+</script>
+"""
+
+GATED_PAGE = """
+<script>
+  // Nothing to read until the visitor has done their part (see Site.gate).
+  fetch("/gate").then(reply => reply.json()).then(rows => {
+    document.body.insertAdjacentHTML("beforeend", "<table>" + rows.map(row =>
+      "<tr>" + row.map(cell => "<td>" + cell + "</td>").join("") + "</tr>").join("")
+      + "</table>");
+  });
+</script>
+"""
+
+
+@contextmanager
+def serve_site() -> Iterator[Site]:
+    """Run the local test site for as long as the block lasts."""
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             pass
@@ -125,6 +169,21 @@ def site() -> Iterator[Site]:
                     "Content-Disposition": 'attachment; filename="report.csv"',
                 }
                 body = "name,amount\nrunbot,1\n"
+            elif self.path == "/tables":
+                body = TABLES_PAGE
+            elif self.path == "/sales.json":
+                time.sleep(0.6)
+                body = json.dumps([["1월", "1,200"], ["2월", "980"]])
+            elif self.path == "/one-table":
+                body = "<table><tr><th>이름</th></tr><tr><td>가</td></tr></table>"
+            elif self.path == "/gated":
+                body = GATED_PAGE
+            elif self.path == "/gate":
+                # Without the visitor's part there is never anything to show.
+                opened = local_site.gate.wait(timeout=30)
+                body = json.dumps(
+                    [["요청", "상태"], ["가-1", "대기"]] if opened else []
+                )
             else:
                 status, body = 404, "not found"
             payload = body.encode()
@@ -135,9 +194,23 @@ def site() -> Iterator[Site]:
             self.end_headers()
             self.wfile.write(payload)
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, request: Any, client_address: Any) -> None:
+            # A browser that leaves a page drops its requests; that is not a failure.
+            if not isinstance(sys.exception(), ConnectionError):
+                super().handle_error(request, client_address)
+
+    server = Server(("127.0.0.1", 0), Handler)
     local_site = Site(url=f"http://127.0.0.1:{server.server_address[1]}")
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield local_site
-    server.shutdown()
-    server.server_close()
+    try:
+        yield local_site
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def site() -> Iterator[Site]:
+    with serve_site() as local_site:
+        yield local_site

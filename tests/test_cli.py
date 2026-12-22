@@ -11,6 +11,7 @@ import pytest
 
 from runbot.browser import open_browser
 from runbot.cli import build_parser, main
+from runbot.errors import RunbotError
 
 if TYPE_CHECKING:
     from conftest import Program, Site
@@ -168,3 +169,65 @@ def test_desktop_command_fails_cleanly_when_the_window_is_not_open(
     assert main(["desktop", "inspect", f"없는 창 {uuid.uuid4().hex}"]) == 1
 
     assert capsys.readouterr().err
+
+
+def test_browser_read_prints_a_table_as_csv(
+    site: Site, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = ["browser", "read", site.url + "/tables", "--table", "월별 매출"]
+
+    assert main(command) == 0
+
+    assert capsys.readouterr().out == '월,매출\n1월,"1,200"\n2월,980\n'
+
+
+def test_browser_read_saves_a_table_where_asked(site: Site, tmp_path: Path) -> None:
+    target = tmp_path / "표.csv"
+
+    assert main(["browser", "read", site.url + "/one-table", "--csv", str(target)]) == 0
+
+    assert target.read_bytes() == "\ufeff이름\r\n가\r\n".encode()
+
+
+def test_browser_read_reads_only_after_the_person_is_ready(
+    site: Site, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def get_ready_then_press_enter(prompt: str = "") -> str:
+        site.gate.set()
+        return ""
+
+    monkeypatch.setattr("builtins.input", get_ready_then_press_enter)
+
+    assert main(["browser", "read", site.url + "/gated", "--wait", "--headless"]) == 0
+
+    assert capsys.readouterr().out == "요청,상태\n가-1,대기\n"
+
+
+def test_browser_read_fails_cleanly_on_a_page_without_a_table(
+    site: Site, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["browser", "read", site.url + "/files"]) == 1
+
+    assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("options", "hidden"),
+    [([], True), (["--wait"], False), (["--wait", "--headless"], True)],
+    ids=["plain", "wait", "wait but hidden"],
+)
+def test_browser_read_shows_the_window_only_to_wait_for_the_person(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], hidden: bool
+) -> None:
+    asked_for: dict[str, object] = {}
+
+    def refuse_to_open(**settings: object) -> None:
+        # Stands in for opening a browser, which would put a window on the screen.
+        asked_for.update(settings)
+        raise RunbotError("not opening a browser in this test")
+
+    monkeypatch.setattr("runbot.browser.open_browser", refuse_to_open)
+
+    main(["browser", "read", "https://example.com", *options])
+
+    assert asked_for["headless"] is hidden
