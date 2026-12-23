@@ -247,6 +247,35 @@ def test_gives_up_when_screen_after_screen_fails(page: Page) -> None:
     assert report.opened == 0
 
 
+def test_screens_the_site_refuses_do_not_end_the_sweep(page: Page) -> None:
+    site = find("app")
+    # As for an account that is not allowed on a run of screens.
+    addresses = [site.address("screens/denied")] * 6 + [site.address("screens/clean")]
+
+    report = sweep(page, site, addresses, ["contrast"])
+
+    assert [status for status, _note in screens(report)] == [*["오류 화면"] * 6, "열림"]
+    assert (report.opened, report.stopped) == (1, None)
+
+
+def test_a_refused_screen_neither_counts_nor_breaks_a_run_of_failures(
+    page: Page,
+) -> None:
+    site = find("app")
+    broken, denied = site.address("screens/broken"), site.address("screens/denied")
+    addresses = [broken, broken, denied, broken, broken, broken, broken]
+
+    report = sweep(page, site, addresses, ["contrast"])
+
+    # Stopped at the fifth that did not come up; the refused one was passed over.
+    assert [status for status, _note in screens(report)] == [
+        *["열리지 않음"] * 2,
+        "오류 화면",
+        *["열리지 않음"] * 3,
+    ]
+    assert report.stopped is not None
+
+
 def test_reads_the_screens_to_sweep_from_a_file(tmp_path: Path) -> None:
     site = find("app")
     file = tmp_path / "screens.txt"

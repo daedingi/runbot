@@ -35,7 +35,9 @@ _SIGNED_OUT, _SIGN_IN_FIRST, _NO_FRAME = (
     "로그인 표시 없음",
 )
 # This many screens in a row that do not come up means something is wrong with
-# the site or the account, not with the screens.
+# the site or the account, not with the screens. A screen the site answers with
+# an error screen of its own is left out of the count: an account is simply
+# not allowed everywhere, and a long list has runs of such screens.
 _GIVE_UP_AFTER = 5
 # How long, in seconds, the part of a screen that shows who is signed in may
 # take to follow the rest of it.
@@ -328,6 +330,9 @@ def sweep(
                 "이 화면부터는 확인하지 못했습니다."
             )
             break
+        if status == _ERROR_SCREEN:
+            # Not checked, and passed over by the count below as well.
+            continue
         if status != OPENED:
             unopened_in_a_row += 1
             if unopened_in_a_row == _GIVE_UP_AFTER:
