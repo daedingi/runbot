@@ -24,3 +24,6 @@ wheels/
 
 # Sites Runbot signs in to: internal addresses and page structure
 sites.toml
+
+# Lists of a site's screens to sweep: internal addresses
+screens/
