@@ -4,7 +4,8 @@ It keeps people out until they sign in, the way an internal business app
 does: the sign-in form is drawn over whichever screen was asked for, a session
 lasts only as long as the browser stays open, a wrong password is answered
 with a notice, and signing out asks first. Some of its screens have the faults
-a sweep looks for. The app, its accounts and all of its data are made up.
+a sweep looks for, and one works the way a real screen does, for a recording
+to be tried on. The app, its accounts and all of its data are made up.
 """
 
 import json
@@ -12,8 +13,11 @@ import uuid
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 
+import fake_words
+
 USER, PASSWORD = "tester", "S3cret-비밀!"
 SECOND_USER, SECOND_PASSWORD = "second", "0ther-비밀?"
+THIRD_USER, THIRD_PASSWORD = "third", "Thr33-비밀;"
 # Signs in with PASSWORD as well, but the app then asks for a one-time code.
 CAUTIOUS_USER = "cautious"
 REFUSAL = "아이디 또는 비밀번호가 올바르지 않습니다."
@@ -25,9 +29,25 @@ LABELS = {
     "LBL_RESULT": "결과",
 }
 
+# What the orders screen types into a search and what the server lists back:
+# values, which a record of the screen's work must never hold.
+TYPED, LISTED = "연필-7391", "홍길동-5823"
+# A notice the orders screen shows that no message code stands for.
+ODD_NOTICE = "연결이 끊겼습니다. 잠시 뒤에 다시 하세요."
+# What the orders screen shows in a panel that comes and goes at the same
+# address: something no picture and no record may hold.
+TEMPORARY = "임시-4471"
+# The colour of a notice on the orders screen, to find one in a picture by.
+NOTICE_COLOUR = (32, 64, 160)
+
 Reply = tuple[int, dict[str, str], str]
 
-_PASSWORDS = {USER: PASSWORD, SECOND_USER: SECOND_PASSWORD, CAUTIOUS_USER: PASSWORD}
+_PASSWORDS = {
+    USER: PASSWORD,
+    SECOND_USER: SECOND_PASSWORD,
+    THIRD_USER: THIRD_PASSWORD,
+    CAUTIOUS_USER: PASSWORD,
+}
 _JSON = {"Content-Type": "application/json"}
 _LANGUAGE = """<script>
   document.documentElement.lang = localStorage.getItem("language") || "ko";
@@ -89,13 +109,19 @@ find("form").onsubmit = async event => {{
 }};
 find(".leave").onclick = event => {{
   event.preventDefault();
-  notice("로그아웃 하시겠습니까?", async () => {{
+  notice("로그아웃할까요?", async () => {{
     await fetch("/app/sign-out", {{method: "POST", body: "{{}}"}});
     refresh();
   }});
 }};
 refresh();
 </script></body></html>"""
+
+# A sign-in screen with an address of its own. It asks whoever comes to sign
+# in, also someone who is signed in already, and goes on to the main screen.
+_DOOR = _SHELL.replace(
+    "  } else {\n    refresh();", '  } else {\n    location.href = "/app/main";'
+).replace("\nrefresh();\n</script>", '\nshow(".sign-in", true);\n</script>')
 
 # Screens anyone may open. Each one shows a fault, or the lack of one.
 _SCREENS = {
@@ -147,6 +173,104 @@ _SCREENS = {
 </body></html>""",
 }
 
+# The words every screen below says its messages in, by their code, and how a
+# message is shown: as a notice that goes away by itself, or as one that
+# stays until it is answered.
+_SAYING = """
+const WORDS = __WORDS__;
+const say = (code, ...values) =>
+  WORDS[code].replace(/\\{(\\d+)\\}/g, (place, number) => values[number]);
+const find = selector => document.querySelector(selector);
+const show = (selector, on) => find(selector).classList.toggle("hidden", !on);
+const post = (path, body) =>
+  fetch(path, {method: "POST", body: JSON.stringify(body || {})});
+function toast(words, ms) {
+  find(".toast .words").innerHTML = words;
+  show(".toast", true);
+  setTimeout(() => show(".toast", false), ms || 1500);
+}
+let confirmed = null;
+function notice(words, then) {
+  find(".notice .words").innerHTML = words;
+  confirmed = then || null;
+  show(".notice .yes", Boolean(then));
+  show(".notice", true);
+}
+"""
+_FRAME = """<style>
+  body { background: #ffffff; color: #111111; }
+  .hidden { display: none; }
+  .toast { position: fixed; top: 0; right: 0; width: 300px; height: 80px;
+           background: rgb(32, 64, 160); color: #ffffff; }
+</style>
+<div class="toast hidden"><span class="words"></span></div>
+<div class="notice hidden"><p class="words"></p>
+  <button class="yes hidden">확인</button><button class="no">닫기</button>
+</div>"""
+
+# A screen that works the way a real one does: it asks the server for things,
+# says what came of it in the app's own words, and opens windows of every kind.
+_ORDERS = f"""<!doctype html><html><head><meta charset="utf-8"><title>주문</title>
+</head><body>{_FRAME}
+<h1>주문 관리</h1>
+<button class="search">조회</button> <button class="approve">승인</button>
+<button class="remove">삭제</button> <button class="refuse">반려</button>
+<button class="odd">연결 확인</button> <button class="cancel">취소</button>
+<button class="detail">상세</button> <button class="leave">저장하고 나가기</button>
+<button class="away">밖으로</button> <button class="reveal">임시 번호</button>
+<p class="temporary hidden">임시 번호 <b>{TEMPORARY}</b></p>
+<img src="/app/no-such-picture.png" alt="">
+<script>{_SAYING}
+find(".notice .no").onclick = () => show(".notice", false);
+find(".notice .yes").onclick = () => {{ show(".notice", false); confirmed(); }};
+find(".search").onclick = () => post("/app/orders/list.json?page=1&size=", {{
+  keyword: "{TYPED}", state: "", period: {{from: "2026-01-01", to: ""}}, ids: [3, 4],
+}});
+find(".approve").onclick = async () => {{
+  await post("/app/orders/approve.json", {{id: 7}});
+  toast(say("M-201"));
+}};
+find(".remove").onclick = () => notice(say("M-202", 2), async () => {{
+  await post("/app/orders/remove.json", {{ids: [3, 4]}});
+  toast(say("M-204"));
+}});
+find(".refuse").onclick = async () => {{
+  await post("/app/orders/refuse.json", {{id: 7}});
+  notice(say("M-207"));
+}};
+find(".odd").onclick = () => toast("{ODD_NOTICE}");
+find(".reveal").onclick = () => find(".temporary").classList.toggle("hidden");
+// Asked through the browser's own window, a moment after the press.
+find(".cancel").onclick = () => setTimeout(() => {{
+  const yes = confirm(say("M-205", 1));
+  post("/app/orders/cancel.json?answer=" + yes);
+}}, 0);
+find(".detail").onclick = () => window.open("/app/screens/detail");
+find(".leave").onclick = async () => {{
+  await post("/app/orders/save.json", {{memo: "{TYPED}"}});
+  location.href = "/app/screens/clean";
+}};
+// The same server under its other name, which to a browser is another site.
+find(".away").onclick = () =>
+  fetch("http://localhost:" + location.port + "/elsewhere/ping", {{mode: "no-cors"}});
+</script></body></html>"""
+
+# A window the orders screen opens: it asks for one thing and says one thing.
+_DETAIL = f"""<!doctype html><html><head><meta charset="utf-8"><title>상세</title>
+</head><body>{_FRAME}
+<h1>주문 상세</h1>
+<script>{_SAYING}
+fetch("/app/orders/detail.json?id=7")
+  .then(() => toast(say("M-203", "A-17", "배송 중")));
+</script></body></html>"""
+
+_WORKING = {
+    "/app/screens/orders": _ORDERS,
+    "/app/screens/detail": _DETAIL,
+    # The same screen at an address that is kept out of every record.
+    "/app/screens/secret": _ORDERS,
+}
+
 
 @dataclass
 class App:
@@ -157,6 +281,9 @@ class App:
     # Session token to its owner. Emptying this signs everybody out, as when
     # sessions run out.
     sessions: dict[str, str] = field(default_factory=dict)
+    # Set to let an account in once at a time: signing in then ends the
+    # sign-in the account had before, as on a site that forbids a second one.
+    one_at_a_time: bool = False
 
 
 def get(app: App, path: str, cookie: str, port: int) -> Reply:
@@ -172,15 +299,37 @@ def get(app: App, path: str, cookie: str, port: int) -> Reply:
         return 200, {}, _SHELL
     if path in ("/app/main", "/app/screens/private"):
         return 200, {}, _SHELL
+    if path == "/app/door":
+        return 200, {}, _DOOR
     if path == "/app/screens/broken":
         return 500, {}, "broken"
     if path in _SCREENS:
         return 200, {}, _SCREENS[path]
+    if path in _WORKING:
+        words = json.dumps(fake_words.KOREAN, ensure_ascii=False)
+        return 200, {}, _WORKING[path].replace("__WORDS__", words)
+    if path.split("?")[0] == "/app/orders/detail.json":
+        return 200, _JSON, json.dumps({"lines": [{"item": LISTED}] * 2})
     return 404, {}, "not found"
 
 
 def post(app: App, path: str, cookie: str, sent: dict[str, str]) -> Reply:
-    """Answer a request to sign in or out."""
+    """Answer a request to sign in or out, or one the orders screen makes."""
+    asked = path.split("?")[0]
+    if asked == "/app/orders/list.json":
+        rows = [{"buyer": LISTED, "state": "대기"}] * 3
+        listed = {"rows": rows, "paging": {"sizes": [10, 20]}, "total": 3}
+        return 200, _JSON, json.dumps(listed, ensure_ascii=False)
+    if asked == "/app/orders/approve.json":
+        return 200, _JSON, json.dumps({"messageCode": "M-201"})
+    if asked == "/app/orders/remove.json":
+        # Named by its wording, as a server does that words its own answers.
+        said = {"result": {"messageCode": fake_words.KOREAN["M-204"]}}
+        return 200, _JSON, json.dumps(said, ensure_ascii=False)
+    if asked == "/app/orders/refuse.json":
+        return 500, _JSON, json.dumps({"messageCode": "M-207"})
+    if asked in ("/app/orders/cancel.json", "/app/orders/save.json"):
+        return 200, _JSON, json.dumps({"rows": [LISTED]})
     if path == "/app/sign-in":
         user = sent.get("id", "")
         right = user in _PASSWORDS and _PASSWORDS[user] == sent.get("password")
@@ -189,6 +338,9 @@ def post(app: App, path: str, cookie: str, sent: dict[str, str]) -> Reply:
             return 200, _JSON, json.dumps({"refused": REFUSAL})
         if user == CAUTIOUS_USER:
             return 200, _JSON, json.dumps({"type": "code"})
+        if app.one_at_a_time:
+            for earlier in [one for one, who in app.sessions.items() if who == user]:
+                del app.sessions[earlier]
         token = uuid.uuid4().hex
         app.sessions[token] = user
         # No expiry, so the browser drops it when it closes.

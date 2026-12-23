@@ -1,4 +1,4 @@
-"""Sites Runbot can sign in to and sweep, as a settings file describes them.
+"""Sites Runbot can sign in to, sweep and record, as a settings file describes them.
 
 A site is one web app in one environment. Its table says where the app is and
 how to recognise the parts of its pages that Runbot works with. Each part is
@@ -17,10 +17,28 @@ from urllib.parse import urlsplit
 
 from runbot.errors import RunbotError
 
-_SITE = ("like", "url", "auto_login", "start", "sign_in", "sign_out", "sweep", "modes")
+_SITE = (
+    "like",
+    "url",
+    "auto_login",
+    "start",
+    "sign_in",
+    "sign_out",
+    "sweep",
+    "record",
+    "modes",
+)
 _SIGN_IN = ("id", "password", "submit", "signed_in", "rejected", "needs_code")
 _SIGN_OUT = ("open", "confirm")
 _SWEEP = ("busy", "error", "label_files", "label_pattern")
+_RECORD = (
+    "messages",
+    "leave_out",
+    "answers",
+    "code_fields",
+    "no_photo",
+    "no_photo_showing",
+)
 _MODE = ("cookies", "local_storage", "shown_by")
 
 
@@ -69,6 +87,30 @@ class SweepSettings:
 
 
 @dataclass(frozen=True)
+class RecordSettings:
+    """What a recording has to know about a site.
+
+    The paths are told by a pattern, held against the path of an address
+    without its host or what follows a `?`.
+    """
+
+    # Where the site shows a message: a notice, or a window that asks to
+    # confirm. Plain CSS, because the page itself keeps watch on these.
+    messages: tuple[str, ...] = ()
+    # Requests of which nothing at all is kept: signing in, changing a password.
+    leave_out: re.Pattern[str] | None = None
+    # Requests whose answer is read, for the rows it lists and the message it names.
+    answers: re.Pattern[str] | None = None
+    # The fields of an answer that say which message it carries.
+    code_fields: tuple[str, ...] = ()
+    # Screens that are never photographed.
+    no_photo: re.Pattern[str] | None = None
+    # What makes a screen one not to photograph for as long as it shows, for
+    # a screen that has no address of its own to tell it by.
+    no_photo_showing: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Site:
     """One web app in one environment."""
 
@@ -81,6 +123,9 @@ class Site:
     sign_out: SignOut | None = None
     modes: Mapping[str, Mode] = field(default_factory=dict)
     sweep: SweepSettings = field(default_factory=SweepSettings)
+    # None until the site's own table describes it: nothing is recorded on a
+    # guess of where a site signs people in.
+    record: RecordSettings | None = None
 
     def address(self, path: str) -> str:
         """Return the full address of `path`, which must be a page of this site.
@@ -223,6 +268,17 @@ class _Table:
             raise RunbotError(f"{self.where}: {key}은 글자의 목록이어야 합니다.")
         return value
 
+    def pattern(self, key: str) -> re.Pattern[str] | None:
+        value = self.text(key)
+        if value is None:
+            return None
+        try:
+            return re.compile(value)
+        except re.error as error:
+            raise RunbotError(
+                f"{self.where}: {key}이 정규식이 아닙니다. {error}"
+            ) from error
+
     def pairs(self, key: str) -> dict[str, str]:
         value = self.values.get(key, {})
         if not isinstance(value, dict) or not all(
@@ -257,6 +313,7 @@ def _site(name: str, values: dict[str, Any]) -> Site:
         sign_out=_sign_out(table.part("sign_out", _SIGN_OUT)),
         modes={mode: _mode(modes.part(mode, _MODE)) for mode in modes.values},
         sweep=_sweep(table.part("sweep", _SWEEP)),
+        record=_record(table.part("record", _RECORD)),
     )
 
 
@@ -304,4 +361,17 @@ def _sweep(table: _Table | None) -> SweepSettings:
         error=table.text("error"),
         label_files=tuple(Path(file) for file in table.texts("label_files")),
         label_pattern=pattern,
+    )
+
+
+def _record(table: _Table | None) -> RecordSettings | None:
+    if table is None:
+        return None
+    return RecordSettings(
+        messages=tuple(table.texts("messages")),
+        leave_out=table.pattern("leave_out"),
+        answers=table.pattern("answers"),
+        code_fields=tuple(table.texts("code_fields")),
+        no_photo=table.pattern("no_photo"),
+        no_photo_showing=tuple(table.texts("no_photo_showing")),
     )

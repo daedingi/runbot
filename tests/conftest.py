@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -13,7 +13,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import fake_app
+import fake_book
 import pytest
+
+from runbot.scenario import Layout, read_layout
 
 SEED_ROWS = [["김철수", "1500"], ["이영희", "2300"]]
 
@@ -120,6 +123,34 @@ def sites_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def scenario_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep every test away from the real scenario layout; none exists until written."""
+    path = tmp_path / "scenario.toml"
+    monkeypatch.setenv("RUNBOT_SCENARIO", str(path))
+    return path
+
+
+@pytest.fixture
+def layout(scenario_file: Path) -> Layout:
+    """The layout of the made-up workbooks (see fake_book.py), from the settings."""
+    scenario_file.write_text(fake_book.LAYOUT, encoding="utf-8")
+    return read_layout()
+
+
+# How the app is recorded, as its settings say it: where it shows its
+# messages, which request signs someone in, which answers are read, and the
+# screen and the panel that are kept out of every picture.
+RECORDED = r"""
+messages = [".toast .words", ".notice .words"]
+leave_out = '/sign-in$'
+answers = '\.json$'
+code_fields = ["messageCode"]
+no_photo = '/screens/secret$'
+no_photo_showing = [".temporary"]
+"""
+
+
 def describe_app(
     url: str,
     *,
@@ -128,17 +159,21 @@ def describe_app(
     password: str = ".sign-in input[name=password]",
     signed_in: str = "nav a.leave",
     dark_proof: str = "body.night",
-    labels: Path | None = None,
+    labels: Path | Sequence[Path] | None = None,
     key_shape: bool = True,
+    record: str | None = RECORDED,
 ) -> str:
     """Return site settings that describe, as `app`, the app served at `url`.
 
     The arguments change one thing each, for tests about settings that are
     wrong or that do not allow something.
     """
-    label_files = f"label_files = ['{labels}']" if labels else ""
+    files = [labels] if isinstance(labels, Path) else list(labels or ())
+    listed = ", ".join(f"'{file}'" for file in files)
+    label_files = f"label_files = [{listed}]" if files else ""
     shape = r"\bLBL_[A-Z0-9_]+\b|\bMSG-\d{4}\b"
     label_pattern = f"label_pattern = '{shape}'" if key_shape else ""
+    recorded = f"[app.record]{record}" if record is not None else ""
     return f"""
 [app]
 url = "{url}/app"
@@ -169,6 +204,8 @@ shown_by = "{dark_proof}"
 [app.modes.en]
 local_storage = {{ language = "en" }}
 shown_by = 'html[lang="en"]'
+
+{recorded}
 """
 
 

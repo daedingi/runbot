@@ -27,3 +27,6 @@ sites.toml
 
 # Lists of a site's screens to sweep: internal addresses
 screens/
+
+# How a team lays out its scenario workbooks: its own sheet and column names
+scenario.toml

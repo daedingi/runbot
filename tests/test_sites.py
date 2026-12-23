@@ -6,6 +6,7 @@ import pytest
 from conftest import describe_app
 
 from runbot.errors import RunbotError
+from runbot.record import ready
 from runbot.sites import find, names, settings_file
 
 TWO_SITES = """
@@ -42,6 +43,42 @@ def test_reads_how_to_sign_in_to_a_site(sites_file: Path) -> None:
     assert site.sign_in is not None
     assert site.sign_in.submit == ".sign-in button.enter"
     assert site.modes["dark"].cookies == {"theme": "dark"}
+
+
+def test_reads_how_a_site_is_recorded(sites_file: Path) -> None:
+    sites_file.write_text(describe_app("http://127.0.0.1:1"), encoding="utf-8")
+
+    kept = find("app").record
+
+    assert kept is not None
+    assert kept.messages == (".toast .words", ".notice .words")
+    assert kept.code_fields == ("messageCode",)
+    assert kept.leave_out is not None
+    assert kept.leave_out.search("/app/sign-in")
+    assert not kept.leave_out.search("/app/sign-in/help")
+    assert kept.answers is not None
+    assert kept.answers.search("/app/orders/list.json")
+    assert kept.no_photo is not None
+    assert kept.no_photo.search("/app/screens/secret")
+    assert kept.no_photo_showing == (".temporary",)
+
+
+def test_a_site_is_not_described_for_recording_until_its_settings_do_it(
+    sites_file: Path,
+) -> None:
+    sites_file.write_text(
+        describe_app("http://127.0.0.1:1", record=None), encoding="utf-8"
+    )
+    assert find("app").record is None
+
+    # Described, but with nothing in it: each part is left out by itself.
+    sites_file.write_text(
+        describe_app("http://127.0.0.1:1", record="\n"), encoding="utf-8"
+    )
+    bare = find("app").record
+    assert bare is not None
+    assert (bare.messages, bare.leave_out, bare.answers) == ((), None, None)
+    assert (bare.code_fields, bare.no_photo, bare.no_photo_showing) == ((), None, ())
 
 
 def test_names_the_sites_it_has_when_asked_for_another(sites_file: Path) -> None:
@@ -84,6 +121,12 @@ def test_the_example_settings_describe_sites_that_can_be_used(
     assert set(local.modes) == {"dark", "en"}
     assert dev.sign_in == local.sign_in
     assert dev.url == "https://shop-dev.example.com/admin"
+    # Described for recording too, and the site that is like it with it.
+    ready([local, dev])
+    assert local.record is not None
+    assert local.record.leave_out is not None
+    assert local.record.leave_out.search("/admin/session/login")
+    assert dev.record == local.record
 
 
 @pytest.mark.parametrize(
@@ -94,8 +137,20 @@ def test_the_example_settings_describe_sites_that_can_be_used(
         ('url = "localhost:4200"', "url"),
         ('url = "http://a.example"\n[local.sign_in]\npasword = 1', "pasword"),
         ("url = \"http://a.example\"\n[local.sweep]\nlabel_pattern = '['", "label_"),
+        ("url = \"http://a.example\"\n[local.record]\nleave_out = '['", "leave_out"),
+        ('url = "http://a.example"\n[local.record]\nmesages = []', "mesages"),
+        ('url = "http://a.example"\n[local.record]\nmessages = ".a"', "messages"),
     ],
-    ids=["unknown", "not a flag", "not an address", "unknown part", "bad pattern"],
+    ids=[
+        "unknown",
+        "not a flag",
+        "not an address",
+        "unknown part",
+        "bad pattern",
+        "bad path pattern",
+        "unknown record part",
+        "not a list",
+    ],
 )
 def test_names_a_setting_it_cannot_use(
     sites_file: Path, settings: str, named: str

@@ -1,6 +1,7 @@
 """Browser automation base: drives the installed browser with a profile Runbot owns."""
 
 import contextlib
+import ctypes
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,7 +11,7 @@ from runbot.errors import RunbotError
 from runbot.home import data_dir
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Download, Locator, Page
+    from playwright.sync_api import Browser, Download, Locator, Page
 
 DEFAULT_CHANNEL = "msedge"
 
@@ -70,6 +71,56 @@ def open_browser(
             yield context.pages[0]
         finally:
             context.close()
+
+
+@contextmanager
+def open_unsigned(
+    *, channel: str = DEFAULT_CHANNEL, headless: bool = True
+) -> Iterator[Browser]:
+    """Open the installed browser with no profile at all, and yield the browser.
+
+    Nobody is signed in to anything in it. Each set of windows made in it
+    (`new_context()`) has cookies of its own, apart from every other set's,
+    and what a set learns is held in memory until the browser closes: no
+    sign-in is left on disk. Runbot's own profile is not touched.
+
+    Ctrl+C at the terminal does not reach this browser. Whoever opened it
+    hears the Ctrl+C and can still use the browser to wind up, as to sign
+    out, before the block ends and closes it.
+    """
+    # Imported here so that commands which never open a browser start fast.
+    from playwright.sync_api import sync_playwright
+
+    with contextlib.ExitStack() as opened:
+        with _born_deaf_to_ctrl_c():
+            playwright = opened.enter_context(sync_playwright())
+            engine = playwright.chromium.launch(channel=channel, headless=headless)
+        try:
+            yield engine
+        finally:
+            engine.close()
+
+
+@contextmanager
+def _born_deaf_to_ctrl_c() -> Iterator[None]:
+    """Have the programs started inside the block never hear Ctrl+C.
+
+    A console sends Ctrl+C to every program attached to it, and the program
+    that drives the browser answers by closing the browser. Whether a
+    program is sent Ctrl+C at all is settled when it starts: it takes over
+    what the program starting it has set at that moment.
+    """
+    # Asked of Windows itself: no handler, and a yes, is how a program says
+    # that Ctrl+C is not for it or for the programs it starts.
+    console = ctypes.windll.kernel32
+    console.SetConsoleCtrlHandler(None, True)
+    try:
+        yield
+    finally:
+        # This program hears Ctrl+C again; one that was started deaf to it
+        # itself, which a command a person runs at a terminal is not, would
+        # hear it from here on too.
+        console.SetConsoleCtrlHandler(None, False)
 
 
 def shown(page: Page, selector: str) -> Locator:

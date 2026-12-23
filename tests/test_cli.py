@@ -27,9 +27,10 @@ def test_no_command_lists_what_runbot_can_do(
 
 def test_a_command_loads_only_the_library_it_uses() -> None:
     # A fresh process, because other tests have already loaded the libraries here.
+    libraries = ("playwright", "pywinauto", "openpyxl")
     code = (
         "import sys; from runbot.cli import main; main([]); "
-        "print([lib for lib in ('playwright', 'pywinauto') if lib in sys.modules])"
+        f"print([lib for lib in {libraries} if lib in sys.modules])"
     )
 
     result = subprocess.run(

@@ -7,12 +7,30 @@ each command starts without paying for the others.
 import argparse
 import csv
 import getpass
+import logging
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from runbot import accounts, browser, csvfile, desktop, signin, sites, sweep
+from runbot import (
+    accounts,
+    browser,
+    csvfile,
+    desktop,
+    editions,
+    logbook,
+    marks,
+    messages,
+    quotes,
+    record,
+    scenario,
+    seats,
+    signin,
+    sites,
+    sweep,
+)
 from runbot.errors import RunbotError
 
 Handler = Callable[[argparse.Namespace], int]
@@ -43,6 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_account_commands(
         commands.add_parser("account", help="자동 로그인에 쓸 계정 등록과 확인")
+    )
+    _add_scenario_commands(
+        commands.add_parser("scenario", help="시나리오 엑셀의 판 대조와 메시지 대조")
     )
     return parser
 
@@ -111,6 +132,54 @@ def _add_browser_commands(group: argparse.ArgumentParser) -> None:
     )
     _add_browser_options(sweeping, headless=True)
     sweeping.set_defaults(handler=_browser_command(_browser_sweep))
+
+    recording = commands.add_parser(
+        "record",
+        help="사람이 시나리오를 따라 조작하는 동안 요청·메시지·화면 사진 기록",
+    )
+    recording.add_argument(
+        "--site",
+        action="append",
+        required=True,
+        metavar="<사이트>",
+        help="기록할 사이트 (여러 번 쓸 수 있음, 첫 사이트의 시작 화면을 엽니다)",
+    )
+    recording.add_argument(
+        "--scenario",
+        required=True,
+        type=Path,
+        metavar="<엑셀>",
+        help="단계를 읽을 시나리오 엑셀 파일",
+    )
+    recording.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        metavar="<폴더>",
+        help="기록을 적을 폴더 (기록이 이미 있으면 이어서 적음)",
+    )
+    recording.add_argument(
+        "--sheet",
+        action="append",
+        default=[],
+        metavar="<시트>",
+        help="이 시트의 단계만 (여러 번 쓸 수 있음)",
+    )
+    recording.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        metavar="<케이스>",
+        help="이 케이스의 단계만 (여러 번 쓸 수 있음)",
+    )
+    recording.add_argument(
+        "--people",
+        action="store_true",
+        help="수행하는 사람마다 로그인이 따로인 창을 열어 기록 "
+        "(창을 묶는 법과 로그인할 계정은 양식 설정의 [people])",
+    )
+    _add_browser_options(recording, headless=False)
+    recording.set_defaults(handler=_browser_command(_browser_record))
 
 
 def _add_browser_options(
@@ -202,6 +271,43 @@ def _add_account_commands(group: argparse.ArgumentParser) -> None:
     check.set_defaults(handler=_browser_command(_account_check))
 
 
+def _add_scenario_commands(group: argparse.ArgumentParser) -> None:
+    commands = group.add_subparsers(metavar="<명령>", required=True)
+
+    diff = commands.add_parser(
+        "diff", help="엑셀 두 판의 단계를 문구로 맞춰 무엇이 바뀌었는지 보기"
+    )
+    diff.add_argument("old", type=Path, metavar="<옛 판>", help="옛 판의 엑셀 파일")
+    diff.add_argument("new", type=Path, metavar="<새 판>", help="새 판의 엑셀 파일")
+    diff.add_argument(
+        "--csv", type=Path, metavar="<파일>", help="화면에 출력하지 않고 저장할 파일"
+    )
+    diff.add_argument(
+        "--cutoff",
+        type=int,
+        default=editions.CUTOFF,
+        metavar="<0~100>",
+        help="닮은 정도가 이보다 낮으면 같은 단계로 보지 않음 (기본값: %(default)s)",
+    )
+    diff.set_defaults(handler=_scenario_diff)
+
+    quoted = commands.add_parser(
+        "messages",
+        help="엑셀에 적힌 메시지 코드와 문구를 메시지 파일과 견주기",
+    )
+    quoted.add_argument("book", type=Path, metavar="<판>", help="엑셀 파일")
+    quoted.add_argument(
+        "--site",
+        required=True,
+        metavar="<사이트>",
+        help="이 사이트의 label_files에 있는 메시지 파일과 견줌",
+    )
+    quoted.add_argument(
+        "--csv", type=Path, metavar="<파일>", help="화면에 출력하지 않고 저장할 파일"
+    )
+    quoted.set_defaults(handler=_scenario_messages)
+
+
 def _browser_command(handler: Handler) -> Handler:
     """Report a browser failure as one line instead of a traceback."""
 
@@ -291,6 +397,73 @@ def _browser_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+def _browser_record(args: argparse.Namespace) -> int:
+    chosen = [sites.find(name) for name in dict.fromkeys(args.site)]
+    record.ready(chosen)
+    if not _at_terminal():
+        raise RunbotError(
+            "단계의 판정은 사용자가 직접 입력해야 합니다. "
+            "터미널을 열어 이 명령을 실행하세요."
+        )
+    layout = scenario.read_layout()
+    book = logbook.Logbook(args.out, layout, datetime.now())
+    # Asked before the workbook is gone through, which takes a while.
+    book.check()
+    indexes = record.read_indexes(chosen, layout)
+    every_step = scenario.read_steps(args.scenario, layout)
+    steps = record.chosen_steps(every_step, args.sheet, args.case)
+    # Who sits where is worked out before anything is made or opened.
+    seating = seats.plan(layout, every_step, chosen) if args.people else None
+    book.open()
+
+    # Imported here so that other commands start without the browser library.
+    from playwright.sync_api import Error as BrowserError
+
+    summary: record.Summary | None = None
+    try:
+        if seating is None:
+            with browser.open_browser(
+                channel=args.channel, headless=args.headless
+            ) as page:
+                summary = record.record(
+                    page, chosen, steps, layout, indexes, book, _keyboard(), _tell
+                )
+        else:
+            # A browser nobody is signed in to, and that a Ctrl+C leaves
+            # open for the accounts Runbot signed in to be signed out again.
+            with browser.open_unsigned(
+                channel=args.channel, headless=args.headless
+            ) as engine:
+                summary = record.record_seated(
+                    engine,
+                    seating,
+                    chosen,
+                    steps,
+                    layout,
+                    indexes,
+                    book,
+                    _keyboard(),
+                    _tell,
+                )
+    except BrowserError:
+        if summary is None:
+            raise
+        # The run was over and its record complete: only closing the browser
+        # failed, because the browser had gone first. A person closing its
+        # window does that, and so does Ctrl+C at a terminal. What the
+        # browser library has left to say about the lost connection would
+        # come after the last line here, as if something had gone wrong.
+        logging.getLogger("asyncio").setLevel(logging.CRITICAL)
+    # Over the mark that asked for the next command.
+    print("\r  \r", end="", file=sys.stderr, flush=True)
+    for notice in summary.notices:
+        print(notice, file=sys.stderr)
+    ended = "Ctrl+C로 끝냈습니다. " if summary.interrupted else ""
+    print(f"{ended}{summary.line()}을 {args.out}에 적었습니다.")
+    # What a shell expects of a command that Ctrl+C ended.
+    return 130 if summary.interrupted else 0
+
+
 def _account_add(args: argparse.Namespace) -> int:
     # A site name with a typo would otherwise show only at the first sign-in.
     sites.find(args.site)
@@ -341,6 +514,83 @@ def _account_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _scenario_diff(args: argparse.Namespace) -> int:
+    if not 0 <= args.cutoff <= 100:
+        raise RunbotError("--cutoff는 0에서 100 사이의 수여야 합니다.")
+    layout = scenario.read_layout()
+    target: Path | None = args.csv
+    if target:
+        _refuse_to_overwrite(target, (args.old, args.new), "견줄 엑셀 파일")
+        _refuse_unwritable(target)
+
+    old = scenario.read_steps(args.old, layout)
+    new = scenario.read_steps(args.new, layout)
+    pairs = editions.compare(old, new, layout, cutoff=args.cutoff)
+    rows = editions.table(pairs, layout)
+    summary = (
+        f"옛 판 '{old[0].edition}'의 {len(old)}단계와 "
+        f"새 판 '{new[0].edition}'의 {len(new)}단계를 견줬습니다. "
+        f"{editions.summary(pairs)}."
+    )
+    if target is None:
+        csv.writer(sys.stdout, lineterminator="\n").writerows(rows)
+        # On stderr, so that the table is the only thing on stdout.
+        print(summary, file=sys.stderr)
+        return 0
+    try:
+        csvfile.write_rows(target, rows)
+    except OSError as error:
+        raise RunbotError(f"{target}: 결과를 저장하지 못했습니다.") from error
+    print(f"{summary} 결과를 {target}에 저장했습니다.")
+    return 0
+
+
+def _scenario_messages(args: argparse.Namespace) -> int:
+    layout = scenario.read_layout()
+    site = sites.find(args.site)
+    files = site.sweep.label_files
+    if not files:
+        raise RunbotError(
+            f"사이트 '{site.name}': 견줄 메시지 파일이 없습니다. "
+            "사이트 설정의 label_files에 메시지 파일을 적으세요."
+        )
+    target: Path | None = args.csv
+    if target:
+        _refuse_to_overwrite(target, (args.book, *files), "이 명령이 읽는 파일")
+        _refuse_unwritable(target)
+
+    # The files are read first: they take no time, and a setting that is
+    # wrong shows before the workbook has been gone through.
+    index = messages.read_index(files, layout, f"사이트 '{site.name}'")
+    steps = scenario.read_steps(args.book, layout)
+    found = quotes.check(steps, index, layout)
+    rows = quotes.table(found, index, layout)
+    naming = len({(quote.step.sheet, quote.step.row) for quote in found})
+    # When the files were changed says how far to trust the verdicts: the
+    # files on this machine are as new as the last time they were fetched.
+    read = ", ".join(
+        f"{source.path.name}({source.changed:%Y-%m-%d %H:%M} 수정)"
+        for sources in index.sources
+        for source in sources
+    )
+    summary = (
+        f"판 '{steps[0].edition}'의 {len(steps)}단계 가운데 {naming}단계에 "
+        f"메시지 코드가 적힌 {len(found)}곳을 견줬습니다. "
+        f"{quotes.summary(found)}. 메시지 파일: {read}."
+    )
+    if target is None:
+        csv.writer(sys.stdout, lineterminator="\n").writerows(rows)
+        # On stderr, so that the table is the only thing on stdout.
+        print(summary, file=sys.stderr)
+        return 0
+    try:
+        csvfile.write_rows(target, rows)
+    except OSError as error:
+        raise RunbotError(f"{target}: 결과를 저장하지 못했습니다.") from error
+    print(f"{summary} 결과를 {target}에 저장했습니다.")
+    return 0
+
+
 def _desktop_inspect(args: argparse.Namespace) -> int:
     for line in desktop.describe(desktop.find_window(args.window)):
         print(line)
@@ -381,6 +631,18 @@ def _wait_for_enter(message: str) -> None:
         raise RunbotError("키보드 입력이 가능한 터미널에서 실행하세요.") from None
 
 
+def _keyboard() -> record.Keys:
+    """Return where the lines a person types during a recording come from."""
+    return marks.Keyboard()
+
+
+def _tell(text: str) -> None:
+    """Show the person a line, and under it the mark that asks for a command."""
+    # A line can come at any time, also while the person thinks about what
+    # to type, so it is written over the mark the line before it left.
+    print(f"\r{text}\n> ", end="", file=sys.stderr, flush=True)
+
+
 def _emit(rows: list[list[str]], target: Path | None) -> None:
     """Print a table as CSV, or save it to `target` and say so."""
     if target is None:
@@ -407,6 +669,17 @@ def _emit_sweep(report: sweep.Report, target: Path | None) -> None:
     except OSError as error:
         raise RunbotError(f"{target}: 결과를 저장하지 못했습니다.") from error
     print(f"{summary} 결과를 {target}에 저장했습니다.")
+
+
+def _refuse_to_overwrite(target: Path, read: Iterable[Path], what: str) -> None:
+    """Fail if the result would be saved over a file the command reads.
+
+    `what` says what such a file is to the command.
+    """
+    for source in read:
+        # A table saved over a workbook would be the end of the workbook.
+        if target.exists() and source.exists() and target.samefile(source):
+            raise RunbotError(f"{target}: {what}입니다. 결과는 다른 파일에 저장하세요.")
 
 
 def _refuse_unwritable(target: Path) -> None:
