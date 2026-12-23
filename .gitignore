@@ -21,3 +21,6 @@ wheels/
 
 # Data read from, or prepared for, other programs
 *.csv
+
+# Sites Runbot signs in to: internal addresses and page structure
+sites.toml

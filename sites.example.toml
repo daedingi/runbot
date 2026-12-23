@@ -1,0 +1,45 @@
+# Runbot이 로그인하고 훑을 사이트의 설정 예시입니다. 여기 적힌 사이트는 지어낸 것입니다.
+#
+# 이 파일을 sites.toml로 복사해 실제 사이트를 적으세요. sites.toml에는 내부 주소와
+# 화면 구조가 들어가므로 Git에 올라가지 않게 해 두었습니다.
+#
+# 사이트 하나는 "어느 환경의 어느 웹 앱"입니다. 화면의 각 부분은 선택자로 적습니다.
+# 선택자는 Playwright가 읽는 형식이고, 기본은 CSS입니다.
+
+[shop-local]
+url = "http://localhost:3000/admin"   # 이 주소 아래의 화면만 엽니다
+auto_login = true                     # 자동 로그인 허용. 사이트마다 직접 적어야 합니다
+start = "home"                        # 로그인 화면이 나오는 곳 (url 아래의 경로)
+
+[shop-local.sign_in]
+id = "form.login input[name=user]"
+password = "form.login input[name=password]"
+submit = "form.login button[type=submit]"
+signed_in = "header a.logout"                # 로그인된 동안에만 보이는 것
+rejected = ".alert.login-failed"             # 로그인을 거절할 때 보이는 것 (없어도 됨)
+needs_code = "form.login input[name=otp]"    # 인증번호를 요구할 때 보이는 것 (없어도 됨)
+
+[shop-local.sign_out]
+open = "header a.logout"
+confirm = ".dialog button.yes"        # 확인 창이 뜨는 사이트만 적습니다
+
+[shop-local.sweep]
+busy = ".spinner"                     # 화면을 불러오는 동안 보이는 것
+error = ".error-page .code"           # 열 수 없는 화면 대신 나오는 오류 화면
+label_files = ["C:/work/shop/i18n/ko.json", "C:/work/shop/i18n/en.json"]
+label_pattern = '\bLBL_[A-Z0-9_]+\b'  # 라벨 키의 모양 (정규식)
+
+[shop-local.modes.dark]               # --mode dark
+cookies = { theme = "dark" }
+shown_by = "body.dark"                # 모드가 적용됐다는 증거. 없으면 그 화면은 검사하지 않습니다
+
+[shop-local.modes.en]                 # --mode en
+local_storage = { lang = "en" }
+shown_by = 'html[lang="en"]'
+
+# 다른 환경의 같은 앱은 like로 물려받고 다른 것만 적습니다.
+# url과 auto_login은 물려받지 않으므로 사이트마다 직접 적어야 합니다.
+[shop-dev]
+like = "shop-local"
+url = "https://shop-dev.example.com/admin"
+auto_login = true

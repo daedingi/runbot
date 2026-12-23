@@ -1,16 +1,16 @@
 """Browser automation base: drives the installed browser with a profile Runbot owns."""
 
 import contextlib
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from runbot.errors import RunbotError
+from runbot.home import data_dir
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Download, Page
+    from playwright.sync_api import Download, Locator, Page
 
 DEFAULT_CHANNEL = "msedge"
 
@@ -46,9 +46,7 @@ def default_profile_dir(channel: str = DEFAULT_CHANNEL) -> Path:
     never be committed. Each browser gets its own folder so that one browser
     never opens a profile written by another.
     """
-    home = os.environ.get("RUNBOT_HOME")
-    data_dir = Path(home) if home else Path(os.environ["LOCALAPPDATA"]) / "Runbot"
-    return data_dir / "browser-profiles" / channel
+    return data_dir() / "browser-profiles" / channel
 
 
 @contextmanager
@@ -72,6 +70,15 @@ def open_browser(
             yield context.pages[0]
         finally:
             context.close()
+
+
+def shown(page: Page, selector: str) -> Locator:
+    """Return what `selector` matches on the page that a person can see.
+
+    Pages keep much that is hidden: a menu not yet opened, a form behind the
+    one in front. Asking for the visible ones keeps those out of the way.
+    """
+    return page.locator(selector).filter(visible=True)
 
 
 def read_table(

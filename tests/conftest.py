@@ -12,6 +12,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any, Protocol
 
+import fake_app
 import pytest
 
 SEED_ROWS = [["김철수", "1500"], ["이영희", "2300"]]
@@ -21,7 +22,9 @@ SEED_ROWS = [["김철수", "1500"], ["이영희", "2300"]]
 class Site:
     """A local stand-in for a real website.
 
-    It can log a visitor in, offer a file, and show tables. All its data is made up.
+    It can log a visitor in, offer a file, and show tables. Under /app it also
+    runs a small app that people have to sign in to (see fake_app.py). All its
+    data is made up.
     """
 
     url: str
@@ -29,6 +32,7 @@ class Site:
     # The /gated page shows its table only after this is set: the part a person
     # plays by logging in or choosing what to look at.
     gate: threading.Event = field(default_factory=threading.Event)
+    app: fake_app.App = field(default_factory=fake_app.App)
 
 
 @dataclass
@@ -108,6 +112,66 @@ def runbot_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+@pytest.fixture(autouse=True)
+def sites_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep every test away from the real site settings; none exist until written."""
+    path = tmp_path / "sites.toml"
+    monkeypatch.setenv("RUNBOT_SITES", str(path))
+    return path
+
+
+def describe_app(
+    url: str,
+    *,
+    auto_login: bool = True,
+    start: str = "main",
+    password: str = ".sign-in input[name=password]",
+    signed_in: str = "nav a.leave",
+    dark_proof: str = "body.night",
+    labels: Path | None = None,
+    key_shape: bool = True,
+) -> str:
+    """Return site settings that describe, as `app`, the app served at `url`.
+
+    The arguments change one thing each, for tests about settings that are
+    wrong or that do not allow something.
+    """
+    label_files = f"label_files = ['{labels}']" if labels else ""
+    shape = r"\bLBL_[A-Z0-9_]+\b|\bMSG-\d{4}\b"
+    label_pattern = f"label_pattern = '{shape}'" if key_shape else ""
+    return f"""
+[app]
+url = "{url}/app"
+auto_login = {str(auto_login).lower()}
+start = "{start}"
+
+[app.sign_in]
+id = ".sign-in input[name=user]"
+password = "{password}"
+submit = ".sign-in button.enter"
+signed_in = "{signed_in}"
+rejected = ".notice .words"
+needs_code = ".sign-in input[name=code]"
+
+[app.sign_out]
+open = "nav a.leave"
+confirm = ".notice button.yes"
+
+[app.sweep]
+error = ".refused .code"
+{label_files}
+{label_pattern}
+
+[app.modes.dark]
+cookies = {{ theme = "dark" }}
+shown_by = "{dark_proof}"
+
+[app.modes.en]
+local_storage = {{ language = "en" }}
+shown_by = 'html[lang="en"]'
+"""
+
+
 TABLES_PAGE = """
 <table>
   <caption>월별 매출</caption>
@@ -184,8 +248,29 @@ def serve_site() -> Iterator[Site]:
                 body = json.dumps(
                     [["요청", "상태"], ["가-1", "대기"]] if opened else []
                 )
+            elif self.path.startswith("/app/"):
+                status, extra, body = fake_app.get(
+                    local_site.app,
+                    self.path,
+                    self.headers.get("Cookie", ""),
+                    port=int(local_site.url.rsplit(":", 1)[1]),
+                )
+                headers.update(extra)
             else:
                 status, body = 404, "not found"
+            self.respond(status, headers, body)
+
+        def do_POST(self) -> None:
+            size = int(self.headers.get("Content-Length", "0"))
+            status, headers, body = fake_app.post(
+                local_site.app,
+                self.path,
+                self.headers.get("Cookie", ""),
+                json.loads(self.rfile.read(size) or b"{}"),
+            )
+            self.respond(status, headers, body)
+
+        def respond(self, status: int, headers: dict[str, str], body: str) -> None:
             payload = body.encode()
             self.send_response(status)
             for name, value in headers.items():
