@@ -20,11 +20,13 @@ from runbot import (
     csvfile,
     desktop,
     editions,
+    history,
     logbook,
     marks,
     messages,
     quotes,
     record,
+    report,
     scenario,
     seats,
     signin,
@@ -306,6 +308,32 @@ def _add_scenario_commands(group: argparse.ArgumentParser) -> None:
         "--csv", type=Path, metavar="<파일>", help="화면에 출력하지 않고 저장할 파일"
     )
     quoted.set_defaults(handler=_scenario_messages)
+
+    reported = commands.add_parser(
+        "report", help="browser record로 적은 기록에서 실측 결과 문서의 초안 만들기"
+    )
+    reported.add_argument(
+        "--record",
+        required=True,
+        type=Path,
+        metavar="<폴더>",
+        help="browser record의 --out으로 준 폴더 (읽기만 함)",
+    )
+    reported.add_argument(
+        "--scenario",
+        required=True,
+        type=Path,
+        metavar="<엑셀>",
+        help="기록할 때 쓴 시나리오 엑셀 파일 (이 판의 기록만 담음)",
+    )
+    reported.add_argument(
+        "--md",
+        required=True,
+        type=Path,
+        metavar="<파일>",
+        help="초안을 저장할 새 파일 (이미 있는 파일에는 쓰지 않음)",
+    )
+    reported.set_defaults(handler=_scenario_report)
 
 
 def _browser_command(handler: Handler) -> Handler:
@@ -591,6 +619,40 @@ def _scenario_messages(args: argparse.Namespace) -> int:
     return 0
 
 
+def _scenario_report(args: argparse.Namespace) -> int:
+    folder: Path = args.record
+    target: Path = args.md
+    _refuse_to_replace(target)
+    if target.resolve().is_relative_to(folder.resolve()):
+        # What is in there is what was recorded, and nothing else.
+        raise RunbotError(
+            f"{target}: 기록 폴더 안입니다. 초안은 다른 폴더에 저장하세요."
+        )
+    _refuse_unwritable(target)
+
+    layout = scenario.read_layout()
+    # The record is read first: it takes no time, and a wrong folder shows
+    # before the workbook has been gone through.
+    kept = history.read_record(folder, layout)
+    steps = scenario.read_steps(args.scenario, layout)
+    written = report.draft(
+        steps, kept, workbook=args.scenario.name, folder=folder.resolve().name
+    )
+    try:
+        # Only ever a new file, also when one has come up there meanwhile.
+        with target.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(written.text)
+    except FileExistsError:
+        _refuse_to_replace(target)
+        raise
+    except OSError as error:
+        raise RunbotError(f"{target}: 결과를 저장하지 못했습니다.") from error
+    for notice in written.notices:
+        print(notice, file=sys.stderr)
+    print(f"{written.summary} 초안을 {target}에 저장했습니다.")
+    return 0
+
+
 def _desktop_inspect(args: argparse.Namespace) -> int:
     for line in desktop.describe(desktop.find_window(args.window)):
         print(line)
@@ -680,6 +742,15 @@ def _refuse_to_overwrite(target: Path, read: Iterable[Path], what: str) -> None:
         # A table saved over a workbook would be the end of the workbook.
         if target.exists() and source.exists() and target.samefile(source):
             raise RunbotError(f"{target}: {what}입니다. 결과는 다른 파일에 저장하세요.")
+
+
+def _refuse_to_replace(target: Path) -> None:
+    """Fail if there is a file already: a person may have gone on writing in it."""
+    if target.exists():
+        raise RunbotError(
+            f"{target}: 이미 있습니다. 고쳐 쓴 내용이 사라지지 않게 덮어쓰지 "
+            "않습니다. 다른 파일 이름을 주세요."
+        )
 
 
 def _refuse_unwritable(target: Path) -> None:

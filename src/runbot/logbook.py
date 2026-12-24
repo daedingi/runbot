@@ -61,6 +61,11 @@ class Table:
         self._begun = False
 
     @property
+    def header(self) -> tuple[str, ...]:
+        """The names of the table's columns."""
+        return tuple(self._header)
+
+    @property
     def width(self) -> int:
         """How many cells a row of the table has."""
         return len(self._header)
