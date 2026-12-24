@@ -65,7 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser("account", help="자동 로그인에 쓸 계정 등록과 확인")
     )
     _add_scenario_commands(
-        commands.add_parser("scenario", help="시나리오 엑셀의 판 대조와 메시지 대조")
+        commands.add_parser(
+            "scenario",
+            help="시나리오 엑셀의 판 대조와 메시지 대조, 실측 결과 문서의 초안 만들기",
+        )
     )
     return parser
 
