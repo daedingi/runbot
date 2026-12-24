@@ -2,7 +2,7 @@
 
 import contextlib
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,7 @@ import win32file
 
 from runbot import csvfile
 from runbot.errors import RunbotError
+from runbot.history import read_record
 from runbot.logbook import MESSAGES, PHOTOS, REQUESTS, STEPS, Logbook, Place, Table
 from runbot.scenario import Layout
 
@@ -86,6 +87,29 @@ def test_a_row_cut_off_by_an_earlier_run_does_not_swallow_the_next(
 
     lines = later.path.read_text(encoding="utf-8-sig").splitlines()
     assert lines[2:] == ["1,실패,끝까지 못 적", "2,통과,", "2,막힘,"]
+
+
+def test_a_table_cut_off_inside_a_letter_can_still_be_added_to(
+    tmp_path: Path, layout: Layout
+) -> None:
+    folder = tmp_path / "기록"
+    place = Place("3", "TS-01", "TS-01-01", "1", "담당자")
+    earlier = Logbook(folder, layout, STARTED)
+    earlier.open()
+    earlier.steps.add([*earlier.row(STARTED.timestamp(), place), "창구", "통과"])
+    with earlier.steps.path.open("ab") as file:
+        file.write("2027-01-08 09:30:07,2027-01-08 09:31:00.000,3,담".encode()[:-1])
+    written = earlier.steps.path.read_bytes()
+
+    later = Logbook(folder, layout, STARTED + timedelta(hours=1))
+    later.open()
+    later.steps.add([*later.row(STARTED.timestamp(), place), "창구", "실패"])
+
+    # What was cut off stays as it is, and the new row has a line of its own.
+    assert later.steps.path.read_bytes().startswith(written + b"\r\n2027-01-08 10:30")
+    kept = read_record(folder, layout)
+    assert [row.cells["판정"] for row in kept.steps] == ["통과", "실패"]
+    assert kept.damaged == {STEPS: 1}
 
 
 def test_will_not_add_to_a_table_with_other_columns(tmp_path: Path) -> None:

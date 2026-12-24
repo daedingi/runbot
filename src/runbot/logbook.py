@@ -75,7 +75,11 @@ class Table:
         if not self.path.exists():
             return
         try:
-            with self.path.open("r+", encoding="utf-8-sig", newline="") as file:
+            # An earlier run can have been cut off in the middle of a letter,
+            # which is no reason to refuse the rows that come after.
+            with self.path.open(
+                "r+", encoding="utf-8-sig", errors="replace", newline=""
+            ) as file:
                 rows = csv.reader(file)
                 header = next(rows, None)
                 self.before = sum(1 for _ in rows)
