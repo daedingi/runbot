@@ -395,6 +395,29 @@ def test_browser_record_opens_windows_for_each_of_the_people_when_asked(
     assert not (runbot_home / "browser-profiles").exists()
 
 
+@pytest.mark.parametrize(
+    ("more", "named"),
+    [(["--mode", "en"], "--people"), (["--people", "--mode", "eng"], "'eng'")],
+    ids=["without the people", "a mode the site has not"],
+)
+def test_browser_record_refuses_a_mode_it_cannot_open_windows_in(
+    app: Site,
+    seated_plan: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    more: list[str],
+    named: str,
+) -> None:
+    out = tmp_path / "기록"
+    at_the_keyboard(monkeypatch, Person().types("q"))
+
+    assert main(command(seated_plan, out, *more)) == 1
+    assert named in capsys.readouterr().err
+    assert not out.exists()
+    assert app.visits == []
+
+
 def test_browser_record_signs_the_people_out_when_ctrl_c_ends_it(
     app: Site,
     seated_plan: Path,

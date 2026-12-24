@@ -101,6 +101,54 @@ def open_unsigned(
             engine.close()
 
 
+def raise_front(engine: Browser) -> None:
+    """Put the browser's front window above the windows of every other program.
+
+    The browser puts its own windows in order when it is asked to, but Windows
+    lets no program in the background step in front of the one a person is
+    typing in. It does let a window be laid on top without the keyboard: what
+    the person types goes on to where it went before.
+
+    A browser without windows on the screen, or gone, is left alone.
+    """
+    # Imported here so that commands which never open a browser start fast.
+    import pywintypes
+    import win32con
+    import win32gui
+    import win32process
+    from playwright.sync_api import Error as BrowserError
+
+    try:
+        session = engine.new_browser_cdp_session()
+        told = session.send("SystemInfo.getProcessInfo")
+        session.detach()
+    except BrowserError:
+        return
+    process = next(one["id"] for one in told["processInfo"] if one["type"] == "browser")
+    windows: list[int] = []
+
+    def collect(handle: int, _: object) -> None:
+        if (
+            win32gui.IsWindowVisible(handle)
+            and win32process.GetWindowThreadProcessId(handle)[1] == process
+            and (win32gui.GetClassName(handle) or "").startswith("Chrome_WidgetWin")
+        ):
+            windows.append(handle)
+
+    # A window can go while it is looked at, and one left behind is no
+    # reason to end what the person is in the middle of.
+    with contextlib.suppress(pywintypes.error):
+        # From the front to the back.
+        win32gui.EnumWindows(collect, None)
+        if not windows:
+            return
+        still = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
+        # On top of everything, and then no longer kept there: it stays where
+        # it is until the person puts another window in front.
+        for place in (win32con.HWND_TOPMOST, win32con.HWND_NOTOPMOST):
+            win32gui.SetWindowPos(windows[0], place, 0, 0, 0, 0, still)
+
+
 @contextmanager
 def _born_deaf_to_ctrl_c() -> Iterator[None]:
     """Have the programs started inside the block never hear Ctrl+C.

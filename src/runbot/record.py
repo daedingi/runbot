@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from runbot import marks, messages, signin, sites, traffic
-from runbot.browser import shown
+from runbot.browser import raise_front, shown
 from runbot.errors import RunbotError
 from runbot.logbook import Logbook, Place
 from runbot.marks import Kind
@@ -172,6 +172,18 @@ _WATCH = r"""(() => {
   }
 })();"""
 
+# Runs before a page's own scripts and gives the site what it remembers a mode
+# by, where it remembers nothing yet: what a person switches to later stays.
+_SET_MODE = """(() => {
+  const {origin, path, stored} = __MODE__;
+  const here = location.pathname;
+  if (location.origin !== origin) return;
+  if (here !== path && !here.startsWith(path.replace(/\\/$/, "") + "/")) return;
+  for (const [key, value] of Object.entries(stored)) {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
+  }
+})();"""
+
 _NOT_CSS = """selectors => selectors.filter(selector => {
     try {
         document.querySelector(selector);
@@ -220,8 +232,10 @@ class Summary:
         )
 
 
-def ready(chosen: Sequence[Site]) -> None:
+def ready(chosen: Sequence[Site], modes: Sequence[str] = ()) -> None:
     """Raise unless every site is described well enough to be recorded.
+
+    `modes` are the modes the windows are to open in, which every site needs.
 
     Nothing is opened, so a caller can find out before it starts a browser.
     """
@@ -239,6 +253,8 @@ def ready(chosen: Sequence[Site]) -> None:
                 f"사이트 '{site.name}': 로그인 요청의 경로(record의 leave_out)가 "
                 "없습니다. 로그인 요청을 기록에서 빼려면 꼭 적어야 합니다."
             )
+        for name in modes:
+            sites.mode_of(site, name)
 
 
 def read_indexes(chosen: Sequence[Site], layout: Layout) -> dict[str, Index]:
@@ -340,6 +356,7 @@ def record_seated(
     keys: Keys,
     say: Callable[[str], None],
     *,
+    modes: Sequence[str] = (),
     tick: int = _TICK,
 ) -> Summary:
     """Record like `record`, with each of the scenario's people at a seat of their own.
@@ -350,6 +367,9 @@ def record_seated(
     in front whenever the step in front is one of that seat's. At the end
     Runbot signs out wherever it signed in; that needs the browser, so on
     Ctrl+C it is still done if the browser was kept from hearing it.
+
+    The sites start out in the modes named in `modes`, such as a language. A
+    mode the person switches to in a window is not switched back.
     """
     run = _Run(
         chosen,
@@ -362,6 +382,7 @@ def record_seated(
         tick,
         engine=engine,
         seating=seating,
+        modes=modes,
     )
     return run.go()
 
@@ -444,8 +465,10 @@ class _Run:
         page: Page | None = None,
         engine: Browser | None = None,
         seating: Seating | None = None,
+        modes: Sequence[str] = (),
     ) -> None:
         self._page = page
+        self._modes = tuple(modes)
         self._engine = engine
         # None when everything happens in the one browser with its profile.
         self._seating = seating
@@ -663,6 +686,7 @@ class _Run:
         self._say(f"'{seat.name}' 창을 엽니다.")
         # If the first site cannot be opened at all, the run ends here.
         self._enter(sitting, page)
+        self._raise()
         self._front = sitting
         self._show()
 
@@ -1380,9 +1404,45 @@ class _Run:
         if sitting is None:
             assert self._engine is not None
             sitting = _Sitting(self._engine.new_context(), seat)
+            self._set_modes(sitting.context)
             self._sittings[seat.name] = self._by_context[sitting.context] = sitting
             self._hear(sitting)
         return sitting
+
+    def _set_modes(self, context: BrowserContext) -> None:
+        """Have the sites start out in the run's modes in windows yet to be opened."""
+        for site in self._sites:
+            address = urlsplit(site.url)
+            top = address.path or "/"
+            stored: dict[str, str] = {}
+            for name in self._modes:
+                mode = sites.mode_of(site, name)
+                stored |= mode.local_storage
+                for cookie, value in mode.cookies.items():
+                    context.add_cookies(
+                        [
+                            {
+                                "name": cookie,
+                                "value": value,
+                                "domain": address.hostname or "",
+                                "path": top,
+                            }
+                        ]
+                    )
+            if stored:
+                told = {
+                    "origin": f"{address.scheme}://{address.netloc}",
+                    "path": top,
+                    "stored": stored,
+                }
+                context.add_init_script(
+                    _SET_MODE.replace("__MODE__", json.dumps(told, ensure_ascii=False))
+                )
+
+    def _raise(self) -> None:
+        """Put the browser's front window above the terminal, which keeps the keys."""
+        if self._engine is not None:
+            raise_front(self._engine)
 
     def _turn(self) -> None:
         """Put the windows of the step in front before the person, unless they are."""
@@ -1434,6 +1494,7 @@ class _Run:
                     for opened in sitting.context.pages:
                         opened.close()
                     raise
+            self._raise()
         except BrowserError as error:
             self._say(
                 f"'{seat.name}' 창을 열지 못했습니다: {str(error).splitlines()[0]} "

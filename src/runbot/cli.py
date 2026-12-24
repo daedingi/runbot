@@ -183,6 +183,13 @@ def _add_browser_commands(group: argparse.ArgumentParser) -> None:
         help="수행하는 사람마다 로그인이 따로인 창을 열어 기록 "
         "(창을 묶는 법과 로그인할 계정은 양식 설정의 [people])",
     )
+    recording.add_argument(
+        "--mode",
+        action="append",
+        default=[],
+        metavar="<모드>",
+        help="창을 이 모드로 열기 (--people과 함께, 여러 번 쓸 수 있음, 예: en)",
+    )
     _add_browser_options(recording, headless=False)
     recording.set_defaults(handler=_browser_command(_browser_record))
 
@@ -430,7 +437,9 @@ def _browser_sweep(args: argparse.Namespace) -> int:
 
 def _browser_record(args: argparse.Namespace) -> int:
     chosen = [sites.find(name) for name in dict.fromkeys(args.site)]
-    record.ready(chosen)
+    if args.mode and not args.people:
+        raise RunbotError("--mode는 --people과 함께 쓸 때만 됩니다.")
+    record.ready(chosen, args.mode)
     if not _at_terminal():
         raise RunbotError(
             "단계의 판정은 사용자가 직접 입력해야 합니다. "
@@ -475,6 +484,7 @@ def _browser_record(args: argparse.Namespace) -> int:
                     book,
                     _keyboard(),
                     _tell,
+                    modes=args.mode,
                 )
     except BrowserError:
         if summary is None:

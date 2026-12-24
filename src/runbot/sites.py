@@ -173,6 +173,16 @@ def find(name: str) -> Site:
     return _site(name, _resolved(name, tables, ()))
 
 
+def mode_of(site: Site, name: str) -> Mode:
+    """Return the mode of `site` called `name`."""
+    if name not in site.modes:
+        known = ", ".join(sorted(site.modes)) or "없음"
+        raise RunbotError(
+            f"사이트 '{site.name}': '{name}' 모드가 설정에 없습니다. 있는 모드: {known}"
+        )
+    return site.modes[name]
+
+
 def names() -> list[str]:
     """Return the name of every site in the settings file."""
     return sorted(_tables())

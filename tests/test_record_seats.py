@@ -31,7 +31,7 @@ from test_record import Run, asked, heard, rows
 from runbot import signin
 from runbot.accounts import find as find_account
 from runbot.accounts import register
-from runbot.browser import open_unsigned
+from runbot.browser import open_unsigned, raise_front
 from runbot.logbook import MESSAGES, REQUESTS, STEPS, Logbook
 from runbot.marks import LEGEND
 from runbot.record import read_indexes, record, record_seated
@@ -120,6 +120,7 @@ def make(
     *,
     plan_of: Sequence[Line] = PLAN,
     on: Sequence[str] = ("app",),
+    modes: Sequence[str] = (),
 ) -> Run:
     """Make a seated recording of `plan_of` in the folder 기록, by `person`."""
     layout = read_layout()
@@ -139,6 +140,7 @@ def make(
         book,
         person,
         told.append,
+        modes=modes,
         tick=20,
     )
     return Run(summary, told, book.folder)
@@ -637,6 +639,62 @@ def test_a_seat_without_an_account_opens_at_the_site_it_starts_at(
     assert ("접수 담당자 1", "app") not in sites_of
     assert ("접수 담당자 1", "twin") in sites_of
     assert ("승인자 1", "app") in sites_of
+
+
+def test_the_windows_open_in_the_mode_asked_for_until_the_person_changes_it(
+    engine: Browser, tmp_path: Path, at: At
+) -> None:
+    seen: list[str] = []
+
+    def look(seat: int) -> Callable[[], None]:
+        def act() -> None:
+            page = window(engine, seat)
+            lang = page.evaluate("document.documentElement.lang")
+            night = page.evaluate("document.cookie.includes('theme=dark')")
+            seen.append(f"{lang} {night}")
+
+        return act
+
+    def switch() -> None:
+        page = window(engine, 1)
+        page.evaluate("localStorage.setItem('language', 'fr')")
+        page.reload()
+
+    person = (
+        Person()
+        .does(look(1))
+        .does(switch)
+        .does(look(1))
+        .types("1")
+        .waits(at.sees(2, ".desk"))
+        .does(look(2))
+        .types("q")
+    )
+
+    make(engine, tmp_path, person, plan_of=PLAN[:2], modes=["en", "dark"])
+
+    # Signed in by Runbot or not, a window starts in it; the seats are apart.
+    assert seen == ["en True", "fr True", "en True"]
+
+
+def test_puts_the_window_above_the_terminal_whenever_it_is_put_in_front(
+    engine: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raised: list[Browser] = []
+    monkeypatch.setattr("runbot.record.raise_front", raised.append)
+    said: list[str] = []
+
+    # Two seats opened, one returned to by its turn, one by asking for it.
+    make(engine, tmp_path, Person().types("1", "1", "w 승인자", "q"), said)
+
+    assert len(moves(said)) == 4
+    assert raised == [engine] * 4
+
+
+def test_a_browser_with_no_window_on_the_screen_is_left_alone(engine: Browser) -> None:
+    engine.new_context().new_page()
+
+    raise_front(engine)
 
 
 def test_an_account_seated_twice_is_signed_out_of_its_first_seat_by_the_site(

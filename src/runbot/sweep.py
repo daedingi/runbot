@@ -18,11 +18,12 @@ from urllib.parse import urlsplit
 
 from runbot.browser import shown
 from runbot.errors import RunbotError
+from runbot.sites import mode_of
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Response
 
-    from runbot.sites import Mode, Site
+    from runbot.sites import Site
 
 HEADER = ["주소", "상태", "검사", "판정", "내용", "위치", "개수", "상세"]
 CHECKS = ("labels", "contrast")
@@ -249,7 +250,7 @@ def ready(site: Site, checks: Sequence[str], modes: Sequence[str]) -> None:
     Nothing is opened, so a caller can find out before it starts a browser.
     """
     for name in modes:
-        _mode(site, name)
+        mode_of(site, name)
     if "labels" in checks:
         _label_source(site)
 
@@ -264,7 +265,7 @@ def looking(page: Page, site: Site, modes: Sequence[str]) -> Iterator[None]:
     """
     from playwright.sync_api import Error as BrowserError
 
-    chosen = [_mode(site, name) for name in modes]
+    chosen = [mode_of(site, name) for name in modes]
     host = urlsplit(site.url)
     # A site's own cookies sit at its top path, so these go in the same place.
     domain, top = host.hostname or "", host.path or "/"
@@ -313,7 +314,7 @@ def sweep(
     screen that does not show anyone signed in is not checked either.
     """
     for name in modes:
-        _mode(site, name)
+        mode_of(site, name)
     keys: frozenset[str] = frozenset()
     pattern: re.Pattern[str] | None = None
     if "labels" in checks:
@@ -507,15 +508,6 @@ def _flat_keys(labels: object, prefix: str) -> Iterator[str]:
                 yield from _flat_keys(value, f"{prefix}{key}.")
             else:
                 yield f"{prefix}{key}".strip()
-
-
-def _mode(site: Site, name: str) -> Mode:
-    if name not in site.modes:
-        known = ", ".join(sorted(site.modes)) or "없음"
-        raise RunbotError(
-            f"사이트 '{site.name}': '{name}' 모드가 설정에 없습니다. 있는 모드: {known}"
-        )
-    return site.modes[name]
 
 
 def _go_to_site(page: Page, site: Site) -> None:
