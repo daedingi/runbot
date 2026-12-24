@@ -25,6 +25,7 @@ from runbot import (
     logbook,
     marks,
     messages,
+    procedure,
     quotes,
     record,
     report,
@@ -199,6 +200,66 @@ def _add_browser_commands(group: argparse.ArgumentParser) -> None:
     )
     _add_browser_options(recording, headless=False)
     recording.set_defaults(handler=_browser_command(_browser_record))
+
+    running = commands.add_parser(
+        "run", help="절차 파일대로 단계를 스스로 수행하고 판정하며 기록"
+    )
+    running.add_argument(
+        "--site",
+        action="append",
+        required=True,
+        metavar="<사이트>",
+        help="조작할 사이트 (여러 번 쓸 수 있음, 단계의 포털로 고릅니다)",
+    )
+    running.add_argument(
+        "--scenario",
+        required=True,
+        type=Path,
+        metavar="<엑셀>",
+        help="단계를 읽을 시나리오 엑셀 파일",
+    )
+    running.add_argument(
+        "--procedures",
+        type=Path,
+        default=Path(__file__).parents[2] / "procedures",
+        metavar="<폴더>",
+        help="절차 파일(.toml)이 있는 폴더 (기본값: 프로젝트의 procedures)",
+    )
+    where = running.add_mutually_exclusive_group(required=True)
+    where.add_argument(
+        "--out",
+        type=Path,
+        metavar="<폴더>",
+        help="기록을 적을 폴더 (기록이 이미 있으면 이어서 적음)",
+    )
+    where.add_argument(
+        "--preview",
+        action="store_true",
+        help="브라우저를 열지 않고 할 일과 확인할 것만 보기",
+    )
+    running.add_argument(
+        "--sheet",
+        action="append",
+        default=[],
+        metavar="<시트>",
+        help="이 시트의 단계만 (여러 번 쓸 수 있음)",
+    )
+    running.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        metavar="<케이스>",
+        help="이 케이스의 단계만 (여러 번 쓸 수 있음)",
+    )
+    running.add_argument(
+        "--mode",
+        action="append",
+        default=[],
+        metavar="<모드>",
+        help="창을 이 모드로 열기 (여러 번 쓸 수 있음, 예: en)",
+    )
+    _add_browser_options(running, headless=True)
+    running.set_defaults(handler=_browser_command(_browser_run))
 
     hand = commands.add_parser(
         "hand",
@@ -558,6 +619,57 @@ def _browser_record(args: argparse.Namespace) -> int:
     print(f"{ended}{summary.line()}을 {args.out}에 적었습니다.")
     # What a shell expects of a command that Ctrl+C ended.
     return 130 if summary.interrupted else 0
+
+
+def _browser_run(args: argparse.Namespace) -> int:
+    chosen = [sites.find(name) for name in dict.fromkeys(args.site)]
+    record.ready(chosen, args.mode)
+    layout = scenario.read_layout()
+    tasks = procedure.read(args.procedures)
+    every_step = scenario.read_steps(args.scenario, layout)
+    asked = record.chosen_steps(every_step, args.sheet, args.case)
+    described = {case for case, _ in tasks}
+    steps = [step for step in asked if step.case_id in described]
+    left = len({step.case_id for step in asked if step.case_id not in described})
+    if not steps:
+        raise RunbotError(f"{args.procedures}: 고른 케이스의 절차가 없습니다.")
+    seating = seats.plan(layout, every_step, chosen)
+    hindered = procedure.hindrances(steps, tasks, seating, chosen)
+    if args.preview:
+        for step in steps:
+            print(
+                "\n".join(procedure.preview(step, tasks.get((step.case_id, step.step))))
+            )
+    if left:
+        print(f"절차가 없는 케이스 {left}개는 뺐습니다.", file=sys.stderr)
+    if hindered:
+        raise RunbotError("이대로는 실행할 수 없습니다.\n" + "\n".join(hindered))
+    if args.preview:
+        return 0
+    book = logbook.Logbook(args.out, layout, datetime.now())
+    book.check()
+    indexes = record.read_indexes(chosen, layout)
+    book.open()
+    with browser.open_unsigned(channel=args.channel, headless=args.headless) as engine:
+        summary = record.carry_out(
+            engine,
+            seating,
+            chosen,
+            steps,
+            layout,
+            indexes,
+            book,
+            tasks,
+            lambda text: print(text, file=sys.stderr, flush=True),
+            modes=args.mode,
+        )
+    for notice in summary.notices:
+        print(notice, file=sys.stderr)
+    ended = "Ctrl+C로 끝냈습니다. " if summary.interrupted else ""
+    print(f"{ended}{summary.line()}을 {args.out}에 적었습니다.")
+    if summary.interrupted:
+        return 130
+    return 0 if summary.verdicts[marks.PASSED] == len(steps) else 1
 
 
 def _browser_hand(args: argparse.Namespace) -> int:

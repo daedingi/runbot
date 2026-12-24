@@ -33,3 +33,6 @@ scenario.toml
 
 # What the aliases a helper may use stand for: real user IDs
 values.toml
+
+# How the steps of a scenario are gone through: the app's own screens and words
+procedures/

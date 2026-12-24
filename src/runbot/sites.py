@@ -44,7 +44,7 @@ _RECORD = (
 )
 _MODE = ("cookies", "local_storage", "shown_by")
 _SCREEN = ("path", "press", "fill", "read", "filled", "grid")
-_GRID = ("header", "cells", "values", "press_rows")
+_GRID = ("header", "cells", "values", "press_rows", "times")
 
 
 @dataclass(frozen=True)
@@ -129,6 +129,8 @@ class Grid:
     values: tuple[str, ...] = ()
     # Whether a helper may press a row of it.
     press_rows: bool = False
+    # How a column writes a time, the way `strptime` reads it. In UTC.
+    times: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -458,6 +460,7 @@ def _screen(table: _Table | None) -> Screen:
             cells=grid.need("cells"),
             values=tuple(grid.texts("values")),
             press_rows=grid.flag("press_rows"),
+            times=grid.pairs("times"),
         )
         if grid
         else None,

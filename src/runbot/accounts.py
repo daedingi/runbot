@@ -27,6 +27,10 @@ class Account:
     site: str
     # Why automatic sign-in is switched off for it, when it is.
     blocked: str | None = None
+    # Whether a wrong password was typed for it on purpose, and it has not been
+    # signed in with since. Sites count refusals in a row, and lock an account
+    # after a few.
+    refused: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,13 @@ def clear(name: str) -> None:
     _set_blocked(name, None)
 
 
+def note_refusal(name: str, *, open_still: bool) -> None:
+    """Note a refusal caused on purpose, or that a sign-in has made it good."""
+    records = _load()
+    _record(records, name)["refused"] = open_still
+    _save(records)
+
+
 def _set_blocked(name: str, reason: str | None) -> None:
     records = _load()
     _record(records, name)["blocked"] = reason
@@ -99,7 +110,13 @@ def _set_blocked(name: str, reason: str | None) -> None:
 
 
 def _account(name: str, record: dict[str, Any]) -> Account:
-    return Account(name=name, site=record["site"], blocked=record["blocked"])
+    return Account(
+        name=name,
+        site=record["site"],
+        blocked=record["blocked"],
+        # Not there in what was written before there was such a thing.
+        refused=record.get("refused", False),
+    )
 
 
 def _record(records: dict[str, dict[str, Any]], name: str) -> dict[str, Any]:

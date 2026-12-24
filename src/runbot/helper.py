@@ -72,7 +72,8 @@ _SHORTEST = 3
 _NEAR = 4.0
 
 _OPTIONS = """field => field instanceof HTMLSelectElement
-    ? Array.from(field.options, one => one.label.replace(/\\s+/g, " ").trim())
+    ? Array.from(field.options, one =>
+        [one.label.replace(/\\s+/g, " ").trim(), one.value])
     : null"""
 _KIND = """field => field instanceof HTMLInputElement ? field.type
     : field instanceof HTMLTextAreaElement ? "text" : ''"""
@@ -314,12 +315,16 @@ def _path(address: str) -> str:
     return urlsplit(address).path.rstrip("/")
 
 
-def open_screen(page: Page, site: Site, name: str) -> None:
-    """Take `page` to a screen, by its address, and wait until it is drawn."""
+def open_screen(page: Page, site: Site, name: str, *, anew: bool = False) -> None:
+    """Take `page` to a screen, by its address, and wait until it is drawn.
+
+    A screen that is open already is left as it is, unless it is wanted
+    `anew`, without what was typed or listed there before.
+    """
     from playwright.sync_api import Error as BrowserError
 
     screen = _named(site.screens, name, "화면")
-    if _path(page.url) == _path(site.address(screen.path)):
+    if not anew and _path(page.url) == _path(site.address(screen.path)):
         return
     parts = [*screen.press.values(), *screen.fill.values()]
     if screen.grid:
@@ -343,19 +348,26 @@ def signing_in(page: Page, site: Site) -> bool:
 
 
 def fill(page: Page, screen: Screen, name: str, value: str) -> None:
-    """Put a value into a field, or choose the option called so."""
+    """Put a value into a field, or choose the option called so.
+
+    An option goes by its words, or by its code, which stays the same in
+    every language.
+    """
     from playwright.sync_api import Error as BrowserError
 
     field = _one(page, _named(screen.fill, name, "칸"), name)
     try:
-        options: list[str] | None = field.evaluate(_OPTIONS)
+        options: list[list[str]] | None = field.evaluate(_OPTIONS)
         if options is not None:
-            if options.count(value) != 1:
+            labels = [label for label, _ in options]
+            codes = [code for _, code in options]
+            known = labels if labels.count(value) == 1 else codes
+            if not value or known.count(value) != 1:
                 raise RunbotError(
                     f"칸 '{name}'에 그런 항목이 없습니다. 있는 항목: "
-                    + ", ".join(filter(None, options[:_MOST]))
+                    + ", ".join(filter(None, labels[:_MOST]))
                 )
-            field.select_option(index=options.index(value), timeout=_PRESS_WAIT)
+            field.select_option(index=known.index(value), timeout=_PRESS_WAIT)
         elif field.evaluate(_KIND) not in ("text", "search", "number", "date", "tel"):
             # Not a password, a file, or a box to tick.
             raise RunbotError(f"칸 '{name}'은 글자를 넣는 칸이 아닙니다.")
@@ -396,16 +408,7 @@ def _press(target: Locator, what: str) -> None:
 
 def read(page: Page, screen: Screen) -> list[str]:
     """Tell what is on a screen, as far as its settings let it be told."""
-    from playwright.sync_api import Error as BrowserError
-
-    lines: list[str] = []
-    try:
-        for name, selector in screen.read.items():
-            lines.append(f"{name}: {_text(page, selector) or EMPTY}")
-        for name, selector in screen.filled.items():
-            lines.append(f"{name}: {THERE if _text(page, selector) else EMPTY}")
-    except BrowserError:
-        raise RunbotError("화면을 읽지 못했습니다.") from None
+    lines = [f"{name}: {text}" for name, text in places(page, screen).items()]
     if screen.grid is None:
         return lines
     names, rows = _laid_out(page, screen.grid)
@@ -416,6 +419,33 @@ def read(page: Page, screen: Screen) -> list[str]:
     if len(rows) > _MOST:
         lines.append(f"… {len(rows) - _MOST}줄은 적지 않았습니다.")
     return lines
+
+
+def places(page: Page, screen: Screen) -> dict[str, str]:
+    """Return what the places of a screen say, or whether they say anything."""
+    from playwright.sync_api import Error as BrowserError
+
+    try:
+        said = {
+            name: _text(page, selector) or EMPTY
+            for name, selector in screen.read.items()
+        }
+        for name, selector in screen.filled.items():
+            said[name] = THERE if _text(page, selector) else EMPTY
+    except BrowserError:
+        raise RunbotError("화면을 읽지 못했습니다.") from None
+    return said
+
+
+def rows(page: Page, screen: Screen) -> list[dict[str, str]]:
+    """Return the rows of a screen's list, as far as they may be told."""
+    grid = screen.grid
+    if grid is None:
+        raise RunbotError("이 화면에는 목록(grid)이 설정되어 있지 않습니다.")
+    return [
+        {cell.column: cell.told(grid.values) for cell in row if cell.column}
+        for row in _laid_out(page, grid)[1]
+    ]
 
 
 def _text(page: Page, selector: str) -> str:

@@ -5,6 +5,7 @@ so signing in is a step of the same run as the work that needs it.
 """
 
 import contextlib
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -17,6 +18,12 @@ if TYPE_CHECKING:
     from playwright.sync_api import Locator, Page
 
     from runbot.sites import SignIn, Site
+
+
+class ContraryError(RunbotError):
+    """The site answered, but not the way it had to: it is not in the way of a
+    test but what the test is there to find."""
+
 
 _SIGNED_IN, _REJECTED, _NEEDS_CODE, _UNKNOWN = range(4)
 _UNCONFIRMED = "지난 로그인의 결과를 확인하지 못했습니다"
@@ -55,22 +62,8 @@ def sign_in(page: Page, name: str, *, timeout: float = 30.0) -> Site:
     form = _form(site)
     secret = accounts.credentials(name)
     wait = timeout * 1000
-    no_form = f"사이트 '{site.name}': 로그인 화면이 나타나지 않았습니다."
-
-    page.goto(site.address(site.start))
-    inside, id_box = shown(page, form.signed_in), shown(page, form.id)
-    _wait_for(inside.or_(id_box), wait, no_form)
-    if inside.count():
-        # Someone is signed in already, and a site does not say who.
-        sign_out(page, site, timeout=timeout)
-        _wait_for(id_box, wait, no_form)
-    if not site.holds(page.url):
-        raise RunbotError(
-            f"사이트 '{site.name}': 로그인 화면의 주소가 사이트 밖입니다({page.url}). "
-            "비밀번호를 입력하지 않았습니다."
-        )
-
-    _type(id_box, secret.user_id, "아이디", wait)
+    _to_form(page, site, form, timeout)
+    _type(shown(page, form.id), secret.user_id, "아이디", wait)
     _type(shown(page, form.password), secret.password, "비밀번호", wait)
     # From the press on, the site counts an attempt. Nothing tries again until
     # this one is known to have worked.
@@ -86,6 +79,8 @@ def sign_in(page: Page, name: str, *, timeout: float = 30.0) -> Site:
     outcome = _outcome(page, form, wait)
     if outcome == _SIGNED_IN:
         accounts.clear(name)
+        if accounts.find(name).refused:
+            accounts.note_refusal(name, open_still=False)
         return site
     if outcome == _NEEDS_CODE:
         # The password was taken; what the site wants now only a person has.
@@ -98,7 +93,7 @@ def sign_in(page: Page, name: str, *, timeout: float = 30.0) -> Site:
         assert form.rejected is not None
         said = " ".join(shown(page, form.rejected).first.inner_text().split())[:200]
         accounts.block(name, f"사이트가 거절했습니다: {said}")
-        raise RunbotError(
+        raise ContraryError(
             f"사이트 '{site.name}'이 계정 '{name}'의 로그인을 거절했습니다: {said} "
             f"{_SWITCHED_OFF}"
         )
@@ -106,6 +101,45 @@ def sign_in(page: Page, name: str, *, timeout: float = 30.0) -> Site:
         f"사이트 '{site.name}': 계정 '{name}'의 로그인 결과를 확인하지 못했습니다. "
         f"사이트 설정의 signed_in과 rejected를 확인하세요. {_SWITCHED_OFF}"
     )
+
+
+def be_refused(page: Page, name: str, *, timeout: float = 30.0) -> Site:
+    """Try to sign an account in with a password that is wrong, once.
+
+    It is for a test of what the site says then. The account's own password is
+    not used, and automatic sign-in stays on. Until a right sign-in has made
+    it good this is not done again: refusals in a row lock an account.
+    """
+    from playwright.sync_api import Error as BrowserError
+
+    site = site_of(name)
+    if accounts.find(name).refused:
+        raise RunbotError(
+            f"계정 '{name}': 지난번에 일부러 틀린 로그인을 아직 맞는 비밀번호로 "
+            "되돌리지 못해, 계정이 잠기지 않도록 다시 하지 않습니다. "
+            f"`runbot account check {name}`으로 한 번 로그인하면 풀립니다."
+        )
+    form = _form(site)
+    wait = timeout * 1000
+    _to_form(page, site, form, timeout)
+    _type(shown(page, form.id), accounts.credentials(name).user_id, "아이디", wait)
+    _type(shown(page, form.password), f"x-{secrets.token_hex(8)}", "비밀번호", wait)
+    # Noted before the press, so that a run that breaks off here is known of.
+    accounts.note_refusal(name, open_still=True)
+    try:
+        shown(page, form.submit).first.click(timeout=wait)
+    except BrowserError as error:
+        accounts.note_refusal(name, open_still=False)
+        raise RunbotError(
+            f"사이트 '{site.name}': 로그인 단추를 누르지 못했습니다."
+        ) from error
+    outcome = _outcome(page, form, wait)
+    if outcome != _REJECTED:
+        raise ContraryError(
+            f"사이트 '{site.name}': 틀린 비밀번호로 로그인했는데 거절하는 안내를 "
+            "확인하지 못했습니다."
+        )
+    return site
 
 
 def sign_out(page: Page, site: Site, *, timeout: float = 30.0) -> None:
@@ -166,6 +200,24 @@ def _form(site: Site) -> SignIn:
             f"사이트 '{site.name}': 로그인 화면 설명(sign_in)이 설정에 없습니다."
         )
     return site.sign_in
+
+
+def _to_form(page: Page, site: Site, form: SignIn, timeout: float) -> None:
+    """Take the page to the site's sign-in form, with nobody signed in."""
+    wait = timeout * 1000
+    no_form = f"사이트 '{site.name}': 로그인 화면이 나타나지 않았습니다."
+    page.goto(site.address(site.start))
+    inside, id_box = shown(page, form.signed_in), shown(page, form.id)
+    _wait_for(inside.or_(id_box), wait, no_form)
+    if inside.count():
+        # Someone is signed in already, and a site does not say who.
+        sign_out(page, site, timeout=timeout)
+        _wait_for(id_box, wait, no_form)
+    if not site.holds(page.url):
+        raise RunbotError(
+            f"사이트 '{site.name}': 로그인 화면의 주소가 사이트 밖입니다({page.url}). "
+            "비밀번호를 입력하지 않았습니다."
+        )
 
 
 def _wait_for(what: Locator, wait: float, otherwise: str) -> None:

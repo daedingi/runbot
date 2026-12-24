@@ -24,6 +24,10 @@ nothing is kept but a note that it was done.
 If the person allows it, another program can work the app in their place, as
 far as the settings let it (see helper.py). What it presses is recorded like
 what a person presses, and a verdict it gives says that it did.
+
+With a procedure for each step (see procedure.py) nobody has to be there at
+all: Runbot signs in, does what the procedure says in the same bounds a helper
+has, holds what it sees against what is expected, and goes on.
 """
 
 import contextlib
@@ -33,12 +37,22 @@ import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
-from runbot import helper, marks, messages, signin, sites, traffic
+from runbot import (
+    accounts,
+    helper,
+    marks,
+    messages,
+    procedure,
+    signin,
+    sites,
+    traffic,
+)
 from runbot.browser import raise_front, shown
 from runbot.errors import RunbotError
 from runbot.logbook import Logbook, Place
@@ -56,6 +70,7 @@ if TYPE_CHECKING:
     )
 
     from runbot.messages import Index, Wording
+    from runbot.procedure import Findings, Row, Task
     from runbot.scenario import Layout, Step
     from runbot.seats import Seat, Seating
     from runbot.sites import Screen, Site
@@ -90,6 +105,8 @@ _SETTLE, _RECENT = 1.0, 10.0
 _ANSWERED, _CALM = 10.0, 0.4
 # What a verdict that a helper gave begins with.
 _BY_HELPER = "세션 판정: "
+# What one begins with that Runbot came to by itself.
+_BY_ITSELF = "자동 판정: "
 # Seconds by which the word of a Ctrl+C can trail the loss of the browser it
 # took along.
 _LAG = 0.3
@@ -402,6 +419,54 @@ def record_seated(
     return run.go()
 
 
+def carry_out(
+    engine: Browser,
+    seating: Seating,
+    chosen: Sequence[Site],
+    steps: Sequence[Step],
+    layout: Layout,
+    indexes: Mapping[str, Index],
+    book: Logbook,
+    tasks: Mapping[tuple[str, str], Task],
+    say: Callable[[str], None],
+    *,
+    modes: Sequence[str] = (),
+    tick: int = _TICK,
+) -> Summary:
+    """Go through the steps as their procedures say, with nobody there.
+
+    It is recorded like `record_seated`, and ends after the last step. A case
+    is broken off at the first step that does not pass. At the end Runbot
+    signs out wherever it signed in, also after Ctrl+C.
+    """
+    run = _Run(
+        chosen,
+        steps,
+        layout,
+        indexes,
+        book,
+        _Nobody(),
+        say,
+        tick,
+        engine=engine,
+        seating=seating,
+        modes=modes,
+        tasks=tasks,
+    )
+    return run.go()
+
+
+class _Nobody:
+    """The keyboard of a run nobody sits at."""
+
+    def line(self) -> str | None:
+        return None
+
+
+class _LeftOutError(RunbotError):
+    """A step is not to be done this time, though nothing is wrong with the app."""
+
+
 @dataclass
 class _Stay:
     """One spell at a step: from when it came in front until the next one did."""
@@ -415,6 +480,8 @@ class _Stay:
     messages: int = 0
     # How each message stood against what the step expects.
     verdicts: list[str] = field(default_factory=list)
+    # The codes each message on screen could be.
+    told: list[tuple[str, ...]] = field(default_factory=list)
     # The codes the messages on screen could be, and the codes answers named.
     on_screen: list[str] = field(default_factory=list)
     answered: list[str] = field(default_factory=list)
@@ -486,9 +553,18 @@ class _Run:
         seating: Seating | None = None,
         modes: Sequence[str] = (),
         desk: helper.Desk | None = None,
+        tasks: Mapping[tuple[str, str], Task] | None = None,
     ) -> None:
         self._page = page
         self._desk = desk
+        # What to do for each step, when Runbot goes through them by itself.
+        self._tasks = tasks
+        # Values that are told by a name only, in what is said and in reasons.
+        self._values = dict(desk.values) if desk else {}
+        # The cases broken off, and why.
+        self._stopped: dict[str, str] = {}
+        # Accounts a wrong password was typed for, and where.
+        self._refused: dict[str, tuple[_Sitting, Site]] = {}
         self._modes = tuple(modes)
         self._engine = engine
         # None when everything happens in the one browser with its profile.
@@ -560,6 +636,13 @@ class _Run:
                 while not self._over():
                     self._pump()
                     self._settle()
+                    if self._tasks is not None:
+                        step = self._walk.step
+                        if step is None:
+                            asked_to_end = True
+                            break
+                        self._carry_out(step)
+                        continue
                     line = self._keys.line()
                     if line is not None and not self._obey(line):
                         asked_to_end = True
@@ -683,8 +766,12 @@ class _Run:
         self._adopt(sitting, page)
         self._check(page)
         self._begin()
+        if self._tasks is not None:
+            self._names_of(seating)
         self._greet(
-            "브라우저 창에서 직접 조작하고, 단계를 마칠 때마다 여기에 판정을 "
+            "절차대로 조작하고 판정합니다. 멈추려면 Ctrl+C를 누르세요."
+            if self._tasks is not None
+            else "브라우저 창에서 직접 조작하고, 단계를 마칠 때마다 여기에 판정을 "
             "입력하세요. Runbot은 등록된 계정의 로그인과 로그아웃 말고는 화면을 "
             "누르지 않습니다."
         )
@@ -1202,8 +1289,7 @@ class _Run:
             asked.answer(done, [self._veiled(line) for line in lines])
 
     def _veiled(self, text: str) -> str:
-        assert self._desk is not None
-        return helper.veiled(text, self._desk.values)
+        return helper.veiled(text, self._values)
 
     def _lend_hand(self, words: Sequence[str]) -> list[str]:
         """Do one thing for a helper, and return what to tell it."""
@@ -1215,9 +1301,14 @@ class _Run:
         self._say(f"세션: {self._veiled(' '.join(words))}")
         if what == "judge":
             return self._judge_for(*rest)
+        return self._move(what, *rest)
+
+    def _move(self, what: str, *rest: str) -> list[str]:
+        """Do one thing on the screen, within what the settings allow."""
         page, site = self._in_hand()
         if what == "open":
-            helper.open_screen(page, site, rest[0])
+            # What a step before left on it would be in the way of a procedure.
+            helper.open_screen(page, site, rest[0], anew=self._tasks is not None)
             self._wait_out()
             if helper.signing_in(page, site):
                 raise RunbotError(
@@ -1285,16 +1376,15 @@ class _Run:
 
     def _meant(self, given: str) -> str:
         """Return the value a helper means, which may be one it does not know."""
-        assert self._desk is not None
         if not given.startswith(helper.ALIAS):
             return given
         alias = given.removeprefix(helper.ALIAS)
-        if alias not in self._desk.values:
+        if alias not in self._values:
             raise RunbotError(
                 f"별명 '{alias}'이 {helper.values_file().name}에 없습니다. "
-                f"있는 별명: {', '.join(self._desk.values) or '없음'}"
+                f"있는 별명: {', '.join(self._values) or '없음'}"
             )
-        return self._desk.values[alias]
+        return self._values[alias]
 
     def _judge_for(
         self, case: str, number: str, verdict: str, ground: str
@@ -1355,9 +1445,8 @@ class _Run:
             told.append("열린 화면: 허용 목록에 없는 화면")
         else:
             told += [f"열린 화면: {name}", *_reach(screen)]
-        assert self._desk is not None
-        if self._desk.values:
-            told.append(f"쓸 수 있는 별명: {', '.join(self._desk.values)}")
+        if self._values:
+            told.append(f"쓸 수 있는 별명: {', '.join(self._values)}")
         return told
 
     def _codes_so_far(self, stay: _Stay) -> str:
@@ -1378,12 +1467,229 @@ class _Run:
             elif time.time() >= calm:
                 break
 
+    # Going through the steps with nobody there.
+
+    def _names_of(self, seating: Seating) -> None:
+        """Let a procedure name the user ID of somebody by who they are."""
+        for seat in seating.among(self._walk.steps):
+            for site in self._sites:
+                if site.name in seat.accounts:
+                    who = accounts.credentials(seat.accounts[site.name]).user_id
+                    for name in (seat.name, *seat.actors):
+                        self._values.setdefault(name, who)
+
+    def _carry_out(self, step: Step) -> None:
+        """Do the step in front the way its procedure says, and judge it."""
+        from playwright.sync_api import Error as BrowserError
+
+        assert self._tasks is not None
+        case = step.case_id
+        task = self._tasks.get((case, step.step))
+        if case in self._stopped:
+            self._leave_out(self._stopped[case])
+            return
+        if task is None:
+            self._stopped[case] = f"{step.step}단계의 절차가 없음"
+            self._leave_out(self._stopped[case])
+            return
+        if task.skip:
+            self._leave_out(task.skip)
+            return
+        verdict, found = marks.BLOCKED, ""
+        try:
+            seen = self._done(step, task)
+        except _LeftOutError as error:
+            self._stopped[case] = f"{step.step}단계를 하지 않음"
+            self._leave_out(str(error))
+            return
+        except signin.ContraryError as error:
+            verdict, found = marks.FAILED, str(error)
+        except RunbotError as error:
+            found = str(error)
+        except BrowserError:
+            found = "브라우저가 답하지 않아 하지 못함"
+        else:
+            verdict = marks.FAILED if seen.missed else marks.PASSED
+            found = "; ".join([*(f"다름 - {one}" for one in seen.missed), *seen.met])
+        self._pump()
+        if self._over():
+            # Broken off halfway: that says nothing of the app.
+            return
+        if verdict != marks.PASSED:
+            self._stopped[case] = f"{step.step}단계가 '{verdict}'이라 하지 않음"
+        self._judge(verdict, f"{_BY_ITSELF}{self._veiled(found)}")
+
+    def _leave_out(self, why: str) -> None:
+        # Its screen is not what this step would have shown.
+        self._stay.no_pictures = True
+        self._judge(marks.SKIPPED, f"{_BY_ITSELF}{why}")
+
+    def _done(self, step: Step, task: Task) -> Findings:
+        """Do what a procedure says, and return what was seen after it."""
+        site = procedure.site_of(step, self._sites)
+        sitting = self._seated_at(step, site, task)
+        pressed: Row | None = None
+        confirmed: list[str] = []
+        for what, *words in task.moves:
+            if self._over():
+                raise RunbotError("중간에 끝남")
+            self._say(f"   조작: {' '.join((what, *words))}")
+            if what in procedure.SIGNING:
+                confirmed.append(self._sign(what, sitting, site))
+            elif what == "photo":
+                self._pictures(self._stay, "사진")
+            elif what == "row":
+                page, _ = self._in_hand()
+                rows = helper.rows(page, helper.screen_of(page, site)[1])
+                number = procedure.row_meant(rows, words[0])
+                pressed = rows[number - 1] if number <= len(rows) else None
+                self._move("row", str(number))
+            else:
+                self._move(what, *words)
+        return procedure.Findings(tuple(confirmed)) + self._seen(
+            step, task, sitting, site, pressed
+        )
+
+    def _seated_at(self, step: Step, site: Site, task: Task) -> _Sitting:
+        """Return the windows a step is done in, open and signed in as it needs."""
+        assert self._seating is not None
+        seat = self._seating.of(step)
+        if seat.name not in self._sittings or not self._pages_of(seat):
+            self._face(seat)
+        if not self._pages_of(seat):
+            raise RunbotError(f"'{seat.name}' 창을 열지 못했습니다.")
+        sitting = self._front = self._sittings[seat.name]
+        page = self._page_in(sitting)
+        if self._site_of(page.url) is not site:
+            page.goto(site.address(site.start))
+        if task.moves[0][0] not in procedure.SIGNING and site not in sitting.signed_in:
+            self._sign_in(sitting, page, site, seat.accounts[site.name])
+            if site not in sitting.signed_in:
+                raise RunbotError(f"사이트 '{site.name}'에 로그인하지 못했습니다.")
+        return sitting
+
+    def _pages_of(self, seat: Seat) -> list[Page]:
+        sitting = self._sittings.get(seat.name)
+        return sitting.context.pages if sitting else []
+
+    def _page_in(self, sitting: _Sitting) -> Page:
+        pages = sitting.context.pages
+        page = sitting.last if sitting.last in pages else pages[-1]
+        assert page is not None
+        return page
+
+    def _sign(self, what: str, sitting: _Sitting, site: Site) -> str:
+        """Sign in or out as a part of the test, which is recorded as such.
+
+        Returns what the site was seen to do.
+        """
+        assert sitting.seat is not None
+        alias = sitting.seat.accounts[site.name]
+        page = self._page_in(sitting)
+        if any(one in self._asking for one in sitting.context.pages):
+            raise RunbotError("사이트의 확인 창이 떠 있어 더 하지 못했습니다.")
+        if what == "sign_in":
+            signin.sign_in(page, alias)
+            if site not in sitting.signed_in:
+                sitting.signed_in.append(site)
+            confirmed = "로그인됨"
+        elif what == "sign_out":
+            signin.sign_out(page, site)
+            if site in sitting.signed_in:
+                sitting.signed_in.remove(site)
+            confirmed = "로그아웃됨"
+        else:
+            if accounts.find(alias).refused:
+                raise _LeftOutError(
+                    "지난 실행의 틀린 로그인을 맞는 비밀번호로 되돌리지 못해, "
+                    "계정이 잠기지 않도록 하지 않음"
+                )
+            self._refused[alias] = sitting, site
+            signin.be_refused(page, alias)
+            confirmed = "틀린 비밀번호가 거절됨"
+        self._wait_out()
+        return confirmed
+
+    def _seen(
+        self,
+        step: Step,
+        task: Task,
+        sitting: _Sitting,
+        site: Site,
+        pressed: Row | None,
+    ) -> Findings:
+        """Hold what is on the screen now against what the step expects."""
+        expected, stay = task.expected, self._stay
+        found = procedure.hold_messages(stay.told, step.codes, expected)
+        if expected.signed_in is not None:
+            assert site.sign_in is not None
+            inside = shown(self._page_in(sitting), site.sign_in.signed_in).count() > 0
+            state = "로그인된 상태" if inside else "로그인되지 않은 상태"
+            right = inside == expected.signed_in
+            found += procedure.Findings(
+                (state,) if right else (), () if right else (state,)
+            )
+        listed = (
+            expected.rows is not None
+            or expected.first_rows
+            or expected.all_rows
+            or expected.newer_than_start
+        )
+        if not listed and not expected.read and not expected.same_as_row:
+            return found
+        page, _ = self._in_hand()
+        _, screen = helper.screen_of(page, site)
+        if listed:
+            found += procedure.hold_rows(
+                helper.rows(page, screen),
+                expected,
+                started=datetime.fromtimestamp(self._stays[0].since, UTC),
+                times=screen.grid.times if screen.grid else {},
+            )
+        if expected.read or expected.same_as_row:
+            found += procedure.hold_places(
+                helper.places(page, screen), expected, pressed
+            )
+        return found
+
+    def _make_good(self) -> None:
+        """Sign in rightly where a wrong password was typed, and out again.
+
+        The refusals a site counts begin anew then, and the account does not
+        come closer to being locked with every run.
+        """
+        from playwright.sync_api import Error as BrowserError
+
+        for alias, (sitting, site) in self._refused.items():
+            if not accounts.find(alias).refused:
+                continue
+            try:
+                if self._gone:
+                    raise RunbotError("브라우저가 먼저 닫혔습니다.")
+                page = sitting.context.new_page()
+                signin.sign_in(page, alias, timeout=_LEAVE_WAIT)
+                signin.sign_out(page, site, timeout=_LEAVE_WAIT)
+            except RunbotError, BrowserError:
+                self._summary.notices.append(
+                    f"계정 {alias}: 일부러 틀린 로그인을 맞는 비밀번호로 되돌리지 "
+                    f"못했습니다. `runbot account check {alias}`으로 한 번 로그인해 "
+                    "주세요. 그 전에는 틀린 로그인을 다시 하지 않습니다."
+                )
+                continue
+            if site in sitting.signed_in:
+                sitting.signed_in.remove(site)
+            self._say(
+                f"계정 {alias}: 맞는 비밀번호로 로그인해 실패 횟수를 되돌렸습니다."
+            )
+
     def _show(self) -> None:
         step = self._walk.step
         if step is None:
-            self._say(
-                "마지막 단계까지 지났습니다. q로 끝내거나, u나 g로 다른 단계로 가세요."
-            )
+            if self._tasks is None:
+                self._say(
+                    "마지막 단계까지 지났습니다. q로 끝내거나, u나 g로 다른 단계로 "
+                    "가세요."
+                )
             return
         layout = self._layout
         name = step.case_name.first or step.case_name.second
@@ -1409,7 +1715,8 @@ class _Run:
                 self._say(f"   {label.first or label.second}: {text}")
         if step.codes:
             self._say(f"   예상 코드: {' '.join(step.codes)}")
-        self._say(f"   {self._legend}")
+        if self._tasks is None:
+            self._say(f"   {self._legend}")
 
     def _message(
         self,
@@ -1443,6 +1750,7 @@ class _Run:
         if picture:
             stay.pictures.append(picture)
         stay.messages += 1
+        stay.told.append(tuple(codes))
         stay.verdicts.append(verdict)
         stay.on_screen += [code for code in codes if code not in stay.on_screen]
         self._summary.messages += 1
@@ -1676,13 +1984,13 @@ class _Run:
 
     def _raise(self) -> None:
         """Put the browser's front window above the terminal, which keeps the keys."""
-        if self._engine is not None:
+        if self._engine is not None and self._tasks is None:
             raise_front(self._engine)
 
     def _turn(self) -> None:
         """Put the windows of the step in front before the person, unless they are."""
         step = self._walk.step
-        if self._seating is None or step is None:
+        if self._seating is None or step is None or self._tasks is not None:
             return
         seat = self._seating.of(step)
         sitting = self._sittings.get(seat.name)
@@ -1747,7 +2055,7 @@ class _Run:
         """
         assert sitting.seat is not None
         signing = [site for site in self._sites if site.name in sitting.seat.accounts]
-        if not signing:
+        if not signing or self._tasks is not None:
             first = self._first_site(sitting.seat)
             page.goto(first.address(first.start))
             return
@@ -1827,6 +2135,7 @@ class _Run:
 
         The run has stopped listening by now, so nothing of this is heard.
         """
+        self._make_good()
         waiting = [
             (sitting, site)
             for sitting in self._sittings.values()
