@@ -180,6 +180,34 @@ def test_leaves_a_seat_to_a_person_when_its_account_may_not_be_signed_in(
         assert secret not in "".join(seating.notices)
 
 
+def test_a_seat_starts_at_the_site_the_settings_name(
+    tmp_path: Path, scenario_file: Path
+) -> None:
+    seats = '[people."감사자"]\nstart_site = "twin"\n'
+
+    seating, steps = seated(tmp_path, scenario_file, seats, on=["app", "twin"])
+
+    assert seating.of(steps[3]) == Seat("감사자", ("감사자",), start_site="twin")
+    assert seating.of(steps[0]).start_site == ""
+    assert seating.notices == []
+
+    # Not one of the sites of this run: said, and left to the first of them.
+    seating, steps = seated(tmp_path, scenario_file, seats, on=["app"])
+
+    assert seating.of(steps[3]).start_site == ""
+    assert seating.notices == [
+        "창 '감사자': 시작 사이트 'twin'은 이번에 기록하는 사이트가 아니어서, "
+        "첫 사이트의 시작 화면으로 엽니다."
+    ]
+
+
+def test_refuses_a_start_site_there_is_no_such_site_of(
+    tmp_path: Path, scenario_file: Path
+) -> None:
+    with pytest.raises(RunbotError, match="twni"):
+        seated(tmp_path, scenario_file, '[people."감사자"]\nstart_site = "twni"\n')
+
+
 def test_says_so_when_the_settings_name_an_actor_the_workbook_lacks(
     tmp_path: Path, scenario_file: Path
 ) -> None:

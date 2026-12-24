@@ -967,7 +967,14 @@ class _Run:
         """Do what a typed line asks, and say whether the run goes on."""
         mark = marks.read(line)
         if mark.kind is Kind.QUIT:
-            return False
+            if not mark.words:
+                return False
+            # Ending cannot be taken back, and "q 3" is a slip for "g 3".
+            self._say(
+                f"'{line.strip()}': 끝내지 않았습니다. 끝내려면 q만 치고, "
+                "다른 단계로 가려면 g를 쓰세요(예: g 3)."
+            )
+            return True
         if mark.kind is Kind.VERDICT:
             self._judge(mark.verdict, mark.words)
         elif mark.kind is Kind.NOTE:
@@ -1440,12 +1447,16 @@ class _Run:
 
         That is the start of each site the seat has an account for, a window
         each, signed in the first time. A seat without an account is taken
-        to the start of the first site, for a person to sign in.
+        to the start of the site its settings name, or else of the first
+        site, for a person to sign in.
         """
         assert sitting.seat is not None
         signing = [site for site in self._sites if site.name in sitting.seat.accounts]
         if not signing:
-            first = self._sites[0]
+            named = sitting.seat.start_site
+            first = next(
+                (site for site in self._sites if site.name == named), self._sites[0]
+            )
             page.goto(first.address(first.start))
             return
         for at, site in enumerate(signing):

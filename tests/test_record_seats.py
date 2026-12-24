@@ -589,6 +589,56 @@ def test_signs_in_on_each_site_a_seat_has_an_account_for(
     assert shared_site.app.sessions == {}
 
 
+def test_a_seat_without_an_account_opens_at_the_site_it_starts_at(
+    engine: Browser,
+    tmp_path: Path,
+    shared_site: Site,
+    sites_file: Path,
+    scenario_file: Path,
+) -> None:
+    twin_url = shared_site.url.replace("127.0.0.1", "localhost")
+    described = sites_file.read_text(encoding="utf-8")
+    sites_file.write_text(
+        f'{described}\n[twin]\nlike = "app"\nurl = "{twin_url}/app"\n',
+        encoding="utf-8",
+    )
+    # One seat says where it starts and the other does not. The one that does
+    # is closed and opened again, which takes it to the same place.
+    scenario_file.write_text(
+        BARE + '[people."접수 담당자"]\nstart_site = "twin"\n', encoding="utf-8"
+    )
+    opened: list[str] = []
+
+    def look(seat: int) -> Callable[[], None]:
+        return lambda: opened.append(window(engine, seat).url)
+
+    person = (
+        Person()
+        .does(look(1))
+        .types("1")
+        .waits(lambda: len(engine.contexts) > 2 and bool(engine.contexts[2].pages))
+        .does(look(2))
+        .does(lambda: window(engine, 1).close())
+        .types("w 접수 담당자")
+        .waits(lambda: bool(engine.contexts[1].pages))
+        .does(look(1))
+        .types("q")
+    )
+
+    run = make(engine, tmp_path, person, plan_of=PLAN[:2], on=["app", "twin"])
+
+    assert opened == [
+        f"{twin_url}{MAIN}",
+        f"{shared_site.url}{MAIN}",
+        f"{twin_url}{MAIN}",
+    ]
+    # Nothing of the first site is in the window of the seat that starts elsewhere.
+    sites_of = {tuple(row) for row in run.cells(REQUESTS, "창", "사이트")}
+    assert ("접수 담당자 1", "app") not in sites_of
+    assert ("접수 담당자 1", "twin") in sites_of
+    assert ("승인자 1", "app") in sites_of
+
+
 def test_an_account_seated_twice_is_signed_out_of_its_first_seat_by_the_site(
     engine: Browser, tmp_path: Path, shared_site: Site, scenario_file: Path, at: At
 ) -> None:

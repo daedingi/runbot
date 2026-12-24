@@ -873,6 +873,22 @@ def test_notes_moves_and_takes_a_verdict_back(
     assert run.summary.verdicts == {"통과": 2, "막힘": 1, "미실시": 1}
 
 
+@pytest.mark.parametrize("slip", ["q 3", "ㅂ 3", "끝 3"])
+def test_does_not_end_when_something_follows_the_word_to_end(
+    page: Page, tmp_path: Path, layout: Layout, slip: str
+) -> None:
+    said: list[str] = []
+
+    run = make(page, tmp_path, layout, Person().types(slip, "1", " q "), said)
+
+    assert (
+        f"'{slip}': 끝내지 않았습니다. 끝내려면 q만 치고, "
+        "다른 단계로 가려면 g를 쓰세요(예: g 3)."
+    ) in said
+    # It went on at the step it was at, and a bare q still ends it.
+    assert [[row["No"], row["판정"]] for row in run.rows(STEPS)] == [["1", "통과"]]
+
+
 def test_a_run_adds_to_the_record_an_earlier_run_left(
     page: Page, tmp_path: Path, layout: Layout
 ) -> None:

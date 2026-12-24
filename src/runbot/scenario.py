@@ -44,7 +44,7 @@ _COLUMNS = (
     "screen",
     "expected",
 )
-_SEAT = ("actors", "accounts")
+_SEAT = ("actors", "accounts", "start_site")
 # A header row sits under a few lines about the scenario, never far down.
 _HEADER_WITHIN = 50
 
@@ -76,6 +76,8 @@ class SeatSettings:
     actors: tuple[str, ...]
     # The registered accounts Runbot signs in with at it. None: a person signs in.
     accounts: tuple[str, ...] = ()
+    # The site its windows open at when a person signs in. Empty: the run's first.
+    start_site: str = ""
 
 
 @dataclass(frozen=True)
@@ -471,7 +473,14 @@ def _seats(where: str, values: Mapping[str, Any]) -> tuple[SeatSettings, ...]:
                         f"있습니다. {kind} 하나는 한 창에만 적을 수 있습니다."
                     )
                 taken[one] = name
-        seats[name] = SeatSettings(name, actors, aliases)
+        start_site = table.get("start_site", "")
+        if not isinstance(start_site, str) or (
+            "start_site" in table and not start_site.strip()
+        ):
+            raise RunbotError(
+                f"{inside}: start_site는 비어 있지 않은 사이트 이름 하나여야 합니다."
+            )
+        seats[name] = SeatSettings(name, actors, aliases, _text(start_site))
     return tuple(seats.values())
 
 

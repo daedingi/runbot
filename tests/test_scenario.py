@@ -382,6 +382,13 @@ def test_reads_who_sits_where(scenario_file: Path, layout: Layout) -> None:
         SeatSettings("접수 창구", ("담당자", "접수 담당자")),
     )
 
+    scenario_file.write_text(
+        BARE + '[people."감사자"]\nstart_site = " app "\n', encoding="utf-8"
+    )
+    assert read_layout().seats == (
+        SeatSettings("감사자", ("감사자",), start_site="app"),
+    )
+
     scenario_file.write_text(BARE, encoding="utf-8")
     assert read_layout().seats == ()
 
@@ -401,6 +408,8 @@ def test_reads_who_sits_where(scenario_file: Path, layout: Layout) -> None:
         ('[people."접수"]\nactors = "담당자"', "actors"),
         ('[people."접수"]\naccounts = [""]', "accounts"),
         ('[people."접수"]\nsite = "app"', "site"),
+        ('[people."접수"]\nstart_site = " "', "start_site"),
+        ('[people."접수"]\nstart_site = ["app"]', "start_site"),
         ('[people]\n"접수" = "clerk"', "people.접수"),
         ('[people." "]', "창 이름"),
         ('[people."접수"]\n[people."접수 "]', "창 이름"),
@@ -412,6 +421,8 @@ def test_reads_who_sits_where(scenario_file: Path, layout: Layout) -> None:
         "actors that are not a list",
         "an account without a name",
         "unknown setting",
+        "a start site without a name",
+        "a start site that is a list",
         "a seat that is not a table",
         "a seat without a name",
         "two seats of one name",

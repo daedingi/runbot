@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from runbot import accounts, scenario, signin
+from runbot import accounts, scenario, signin, sites
 from runbot.errors import RunbotError
 
 if TYPE_CHECKING:
@@ -35,6 +35,9 @@ class Seat:
     # The account Runbot signs in with on a site, by the site's name. On a
     # site that is not here, a person signs in.
     accounts: Mapping[str, str] = field(default_factory=dict)
+    # The site its windows open at when Runbot signs in to none there. Empty:
+    # the first site of the run.
+    start_site: str = ""
 
 
 class Seating:
@@ -114,13 +117,21 @@ def plan(layout: Layout, steps: Sequence[Step], chosen: Sequence[Site]) -> Seati
                 )
                 continue
             signing[site] = alias
+        start_site = settings.start_site
+        # A name no site has is a slip of the hand, and said before the start.
+        if start_site and sites.find(start_site).name not in recorded:
+            notices.append(
+                f"창 '{settings.name}': 시작 사이트 '{start_site}'은 이번에 기록하는 "
+                "사이트가 아니어서, 첫 사이트의 시작 화면으로 엽니다."
+            )
+            start_site = ""
         strangers = [actor for actor in settings.actors if actor not in known]
         if strangers:
             notices.append(
                 f"창 '{settings.name}'에 적힌 사람 {', '.join(strangers)}: "
                 "이 엑셀의 단계에는 없습니다."
             )
-        seats.append(Seat(settings.name, settings.actors, signing))
+        seats.append(Seat(settings.name, settings.actors, signing, start_site))
     seating = Seating(seats, notices)
     # Every actor has a seat from here on, so that a person can name any of them.
     for step in steps:
