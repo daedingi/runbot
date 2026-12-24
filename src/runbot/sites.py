@@ -21,6 +21,7 @@ _SITE = (
     "like",
     "url",
     "auto_login",
+    "portal",
     "start",
     "sign_in",
     "sign_out",
@@ -118,6 +119,9 @@ class Site:
     url: str
     # Off unless the site's own table switches it on.
     auto_login: bool = False
+    # What a scenario workbook calls this site where it says which one a step
+    # is done on.
+    portal: str = ""
     start: str = ""
     sign_in: SignIn | None = None
     sign_out: SignOut | None = None
@@ -219,9 +223,10 @@ def _resolved(
     if model in (*seen, name):
         raise RunbotError(f"사이트 '{name}': like가 돌아서 자신을 가리킵니다.")
     merged = _laid_over(_resolved(model, tables, (*seen, name)), own)
-    # Where a site is, and whether it may be signed in to automatically, is
-    # never taken from another site: each one has to say so itself.
-    for key in ("url", "auto_login"):
+    # Where a site is, which portal it is, and whether it may be signed in to
+    # automatically, is never taken from another site: each one has to say so
+    # itself.
+    for key in ("url", "auto_login", "portal"):
         merged.pop(key, None)
         if key in own:
             merged[key] = own[key]
@@ -318,6 +323,7 @@ def _site(name: str, values: dict[str, Any]) -> Site:
         name=name,
         url=url,
         auto_login=table.flag("auto_login"),
+        portal=table.text("portal") or "",
         start=table.text("start") or "",
         sign_in=_sign_in(table.part("sign_in", _SIGN_IN)),
         sign_out=_sign_out(table.part("sign_out", _SIGN_OUT)),

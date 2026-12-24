@@ -641,6 +641,58 @@ def test_a_seat_without_an_account_opens_at_the_site_it_starts_at(
     assert ("승인자 1", "app") in sites_of
 
 
+def test_a_window_opens_at_the_site_of_the_portal_its_step_is_done_on(
+    engine: Browser,
+    tmp_path: Path,
+    shared_site: Site,
+    sites_file: Path,
+    scenario_file: Path,
+) -> None:
+    twin_url = shared_site.url.replace("127.0.0.1", "localhost")
+    described = sites_file.read_text(encoding="utf-8")
+    sites_file.write_text(
+        f'{described}\n[twin]\nlike = "app"\nurl = "{twin_url}/app"\nportal = "Shop"\n',
+        encoding="utf-8",
+    )
+    scenario_file.write_text(
+        BARE + '[people."점장"]\nstart_site = "app"\n', encoding="utf-8"
+    )
+    taking_turns = [
+        Line(1, "살펴본다", case="TS-01-01", role="손님", screen="[SHOP] 목록"),
+        # No site says it is this portal, so it is the run's first.
+        Line(2, "살펴본다", role="직원", screen="[창고] 목록"),
+        # What the settings say of a seat goes before what its step says.
+        Line(3, "살펴본다", role="점장", screen="[Shop] 목록"),
+        # Asked for before its turn, by the first of its steps to name a portal.
+        Line(4, "살펴본다", role="기사", screen="목록"),
+        Line(5, "살펴본다", role="기사", screen="[Shop] 목록"),
+    ]
+    opened: list[str] = []
+
+    def look(seat: int) -> Callable[[], None]:
+        return lambda: opened.append(window(engine, seat).url)
+
+    def there(seat: int) -> Callable[[], bool]:
+        return lambda: len(engine.contexts) > seat and bool(engine.contexts[seat].pages)
+
+    person = Person().does(look(1))
+    for seat, typed in ((2, "1"), (3, "1"), (4, "w 기사")):
+        person = person.types(typed).waits(there(seat)).does(look(seat))
+    # Closed once its steps are behind, it opens where it did.
+    person = (
+        person.does(lambda: window(engine, 1).close())
+        .types("w 손님")
+        .waits(there(1))
+        .does(look(1))
+        .types("q")
+    )
+
+    make(engine, tmp_path, person, plan_of=taking_turns, on=["app", "twin"])
+
+    app, twin = f"{shared_site.url}{MAIN}", f"{twin_url}{MAIN}"
+    assert opened == [twin, app, app, twin, twin]
+
+
 def test_the_windows_open_in_the_mode_asked_for_until_the_person_changes_it(
     engine: Browser, tmp_path: Path, at: At
 ) -> None:

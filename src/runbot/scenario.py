@@ -76,7 +76,7 @@ class SeatSettings:
     actors: tuple[str, ...]
     # The registered accounts Runbot signs in with at it. None: a person signs in.
     accounts: tuple[str, ...] = ()
-    # The site its windows open at when a person signs in. Empty: the run's first.
+    # The site its windows open at when a person signs in, whatever its steps say.
     start_site: str = ""
 
 

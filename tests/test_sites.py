@@ -185,6 +185,15 @@ def test_a_site_like_another_is_not_signed_in_to_unless_it_says_so(
     assert not find("dev").auto_login
 
 
+def test_a_site_says_itself_which_portal_it_is(sites_file: Path) -> None:
+    named = TWO_SITES.replace("[local]\n", '[local]\nportal = "창구"\n')
+    sites_file.write_text(named, encoding="utf-8")
+
+    assert find("local").portal == "창구"
+    # Taken over, it would make two sites out to be the same portal.
+    assert find("dev").portal == ""
+
+
 def test_a_site_like_another_still_gives_its_own_address(sites_file: Path) -> None:
     no_address = TWO_SITES.replace('url = "https://dev.example/app"', "")
     sites_file.write_text(no_address, encoding="utf-8")

@@ -1508,16 +1508,12 @@ class _Run:
 
         That is the start of each site the seat has an account for, a window
         each, signed in the first time. A seat without an account is taken
-        to the start of the site its settings name, or else of the first
-        site, for a person to sign in.
+        to the start of the site its work is on, for a person to sign in.
         """
         assert sitting.seat is not None
         signing = [site for site in self._sites if site.name in sitting.seat.accounts]
         if not signing:
-            named = sitting.seat.start_site
-            first = next(
-                (site for site in self._sites if site.name == named), self._sites[0]
-            )
+            first = self._first_site(sitting.seat)
             page.goto(first.address(first.start))
             return
         for at, site in enumerate(signing):
@@ -1531,6 +1527,27 @@ class _Run:
             # The first site's in front, as in a run without seats.
             page.bring_to_front()
             sitting.last = page
+
+    def _first_site(self, seat: Seat) -> Site:
+        """Return the site a seat's windows open at for a person to sign in.
+
+        It is the one the settings name for the seat, or else the one of the
+        portal the seat's next step is done on: the step in front, one after
+        it, or, for a seat whose steps are all behind, one before it. The
+        run's first site is left for when neither says.
+        """
+        assert self._seating is not None
+        for site in self._sites:
+            if site.name == seat.start_site:
+                return site
+        steps, at = self._walk.steps, self._walk.at
+        for step in (*steps[at:], *steps[:at]):
+            if not step.portal or self._seating.of(step).name != seat.name:
+                continue
+            for site in self._sites:
+                if site.portal.casefold() == step.portal.casefold():
+                    return site
+        return self._sites[0]
 
     def _sign_in(self, sitting: _Sitting, page: Page, site: Site, alias: str) -> None:
         """Sign a seat's account in, once, and keep nothing of it but a note.

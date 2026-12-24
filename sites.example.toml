@@ -10,6 +10,7 @@
 url = "http://localhost:3000/admin"   # 이 주소 아래의 화면만 엽니다
 auto_login = true                     # 자동 로그인 허용. 사이트마다 직접 적어야 합니다
 start = "home"                        # 로그인 화면이 나오는 곳 (url 아래의 경로)
+portal = "창구"                       # 시나리오 엑셀이 이 사이트를 부르는 이름 (없어도 됨). 기록할 때 창을 여는 데 씁니다
 
 [shop-local.sign_in]
 id = "form.login input[name=user]"
@@ -48,8 +49,9 @@ local_storage = { lang = "en" }
 shown_by = 'html[lang="en"]'
 
 # 다른 환경의 같은 앱은 like로 물려받고 다른 것만 적습니다.
-# url과 auto_login은 물려받지 않으므로 사이트마다 직접 적어야 합니다.
+# url, auto_login, portal은 물려받지 않으므로 사이트마다 직접 적어야 합니다.
 [shop-dev]
 like = "shop-local"
 url = "https://shop-dev.example.com/admin"
 auto_login = true
+portal = "창구"

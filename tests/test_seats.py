@@ -196,8 +196,8 @@ def test_a_seat_starts_at_the_site_the_settings_name(
 
     assert seating.of(steps[3]).start_site == ""
     assert seating.notices == [
-        "창 '감사자': 시작 사이트 'twin'은 이번에 기록하는 사이트가 아니어서, "
-        "첫 사이트의 시작 화면으로 엽니다."
+        "창 '감사자': 시작 사이트 'twin'은 이번에 기록하는 사이트가 아니어서 "
+        "쓰지 않습니다."
     ]
 
 
