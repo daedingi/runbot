@@ -37,6 +37,13 @@ ODD_NOTICE = "연결이 끊겼습니다. 잠시 뒤에 다시 하세요."
 # What the orders screen shows in a panel that comes and goes at the same
 # address: something no picture and no record may hold.
 TEMPORARY = "임시-4471"
+# What the log screen lists: which way somebody went, who, and from where. The
+# one place left empty is one an app forgot to fill.
+LOGGED = [
+    ("나감", "kim-4410", "10.9.8.7"),
+    ("들어옴", "kim-4410", "10.9.8.7"),
+    ("들어옴", "lee-7702", ""),
+]
 # The colour of a notice on the orders screen, to find one in a picture by.
 NOTICE_COLOUR = (32, 64, 160)
 
@@ -264,7 +271,56 @@ fetch("/app/orders/detail.json?id=7")
   .then(() => toast(say("M-203", "A-17", "배송 중")));
 </script></body></html>"""
 
+# A screen to look things up on, with a list drawn the way a grid does that
+# draws only what is in sight: cells put in their places, the words over them
+# in a part of their own, and nothing that says which cells make a row.
+_LOG = f"""<!doctype html><html><head><meta charset="utf-8"><title>출입 기록</title>
+<style>
+  .pane {{ position: relative; width: 500px; }}
+  .over {{ height: 24px; }} .body {{ height: 100px; }}
+  .cell {{ position: absolute; width: 100px; height: 24px; box-sizing: border-box; }}
+</style></head><body>{_FRAME}
+<h1>출입 기록</h1>
+<select class="kind"><option value="">전체</option><option value="I">들어옴</option>
+  <option value="O">나감</option></select>
+<input class="who" type="text"><input class="secret" type="password">
+<button class="look">조회</button> <button class="erase">기록 지우기</button>
+<button class="ask">물어보기</button> <button class="off" disabled>꺼진 단추</button>
+<button class="twin">쌍둥이</button><button class="twin">쌍둥이</button>
+<div class="pane over"></div><div class="pane body"></div>
+<p>고른 줄: <b class="picked-kind"></b> / <b class="picked-who"></b></p>
+<script>{_SAYING}
+find(".notice .no").onclick = () => show(".notice", false);
+const NAMES = ["번호", "구분", "사람", "자리", "결과"];
+const put = (pane, text, column, row) => {{
+  const cell = document.createElement("div");
+  cell.className = "cell";
+  cell.style.left = column * 100 + "px";
+  cell.style.top = row * 24 + "px";
+  cell.textContent = text;
+  find(pane).append(cell);
+  return cell;
+}};
+NAMES.forEach((name, column) => put(".over", name, column, 0));
+find(".look").onclick = async () => {{
+  const asked = {{kind: find(".kind").value, who: find(".who").value}};
+  const {{rows}} = await (await post("/app/log/list.json", asked)).json();
+  find(".body").replaceChildren();
+  // The last row first: where a cell is says its row, not its turn.
+  [...rows.entries()].reverse().forEach(([at, row]) => row.forEach((text, column) => {{
+    put(".body", text, column, at).onclick = () => {{
+      find(".picked-kind").textContent = row[1];
+      find(".picked-who").textContent = row[2];
+    }};
+  }}));
+  if (!rows.length) toast(say("M-208"));
+}};
+find(".erase").onclick = () => post("/app/log/erase.json");
+find(".ask").onclick = () => setTimeout(() => confirm(say("M-205", 1)), 0);
+</script></body></html>"""
+
 _WORKING = {
+    "/app/screens/log": _LOG,
     "/app/screens/orders": _ORDERS,
     "/app/screens/detail": _DETAIL,
     # The same screen at an address that is kept out of every record.
@@ -284,6 +340,8 @@ class App:
     # Set to let an account in once at a time: signing in then ends the
     # sign-in the account had before, as on a site that forbids a second one.
     one_at_a_time: bool = False
+    # How often the log was erased, which nothing in a test ever should do.
+    erased: int = 0
 
 
 def get(app: App, path: str, cookie: str, port: int) -> Reply:
@@ -320,6 +378,17 @@ def post(app: App, path: str, cookie: str, sent: dict[str, str]) -> Reply:
         rows = [{"buyer": LISTED, "state": "대기"}] * 3
         listed = {"rows": rows, "paging": {"sizes": [10, 20]}, "total": 3}
         return 200, _JSON, json.dumps(listed, ensure_ascii=False)
+    if asked == "/app/log/list.json":
+        found = [
+            [str(number), kind, who, where, "성공"]
+            for number, (kind, who, where) in enumerate(LOGGED, start=1)
+            if sent["who"] in ("", who)
+            and sent["kind"] in ("", {"들어옴": "I", "나감": "O"}[kind])
+        ]
+        return 200, _JSON, json.dumps({"rows": found}, ensure_ascii=False)
+    if asked == "/app/log/erase.json":
+        app.erased += 1
+        return 200, _JSON, "{}"
     if asked == "/app/orders/approve.json":
         return 200, _JSON, json.dumps({"messageCode": "M-201"})
     if asked == "/app/orders/remove.json":

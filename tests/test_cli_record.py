@@ -4,6 +4,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -454,3 +455,60 @@ def test_browser_record_finds_what_is_wrong_with_the_people_before_it_opens_anyt
     # A run that does not ask for the windows has no use for the accounts.
     assert main(command(seated_plan, out)) == 0
     assert app.app.attempts == []
+
+
+def test_browser_record_takes_a_helper_only_where_the_settings_let_it(
+    app: Site,
+    plan: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "기록"
+    at_the_keyboard(monkeypatch, Person())
+
+    assert main(command(plan, out, "--helper")) == 1
+
+    assert "세션이 조작해도 되는 사이트가 없습니다" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_browser_record_works_for_a_helper_and_shuts_the_door_after_it(
+    app: Site,
+    sites_file: Path,
+    plan: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "기록"
+    described = sites_file.read_text("utf-8").replace(
+        "auto_login = true", "auto_login = true\nhelper = true"
+    )
+    screens = """
+[app.screens."주문"]
+path = "screens/orders"
+press = { "조회" = "button.search" }
+"""
+    sites_file.write_text(described + screens, encoding="utf-8")
+    codes: list[int] = []
+
+    def helps() -> None:
+        for words in (["press", "조회"], ["judge", "TS-01-01", "1", "실패", "빔"]):
+            codes.append(main(["browser", "hand", *words]))
+
+    other = threading.Thread(target=helps, daemon=True)
+    person = Person().does(other.start).waits(lambda: not other.is_alive()).types("q")
+    at_the_keyboard(monkeypatch, person)
+
+    # Not a site with accounts of its own to sign in: the browser's profile.
+    assert main(command(plan, out, "--helper")) == 0
+
+    assert codes == [0, 0]
+    assert [
+        [row["No"], row["판정"], row["사유·메모"]]
+        for row in csvfile.read_rows(out / STEPS)
+    ] == [["1", "실패", "세션 판정: 빔"]]
+    assert "세션: press 조회" in capsys.readouterr().err
+    assert main(["browser", "hand", "look"]) == 1
+    assert "떠 있지 않습니다" in capsys.readouterr().err

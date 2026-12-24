@@ -18,8 +18,12 @@ person to answer. Runbot notes what it said and which way it was answered.
 A recording can also give each of the people a scenario is gone through as
 windows with a sign-in of their own (see seats.py). There Runbot signs in the
 accounts registered for a seat when the seat is first taken, and signs them
-out at the end. That is all it ever does on a page, and of it nothing is kept
-but a note that it was done.
+out at the end. That is all it does on a page of its own accord, and of it
+nothing is kept but a note that it was done.
+
+If the person allows it, another program can work the app in their place, as
+far as the settings let it (see helper.py). What it presses is recorded like
+what a person presses, and a verdict it gives says that it did.
 """
 
 import contextlib
@@ -34,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
-from runbot import marks, messages, signin, sites, traffic
+from runbot import helper, marks, messages, signin, sites, traffic
 from runbot.browser import raise_front, shown
 from runbot.errors import RunbotError
 from runbot.logbook import Logbook, Place
@@ -54,7 +58,7 @@ if TYPE_CHECKING:
     from runbot.messages import Index, Wording
     from runbot.scenario import Layout, Step
     from runbot.seats import Seat, Seating
-    from runbot.sites import Site
+    from runbot.sites import Screen, Site
 
 # How a message stands against the codes its step expects.
 SAME, AMONG, OTHER = "예상과 같음", "예상 코드가 후보에 있음", "예상과 다름"
@@ -81,6 +85,11 @@ _PICTURE_WAIT = 5000
 # old a request may be to be waited for: one a page keeps open for minutes,
 # to be told of news, is not part of a step.
 _SETTLE, _RECENT = 1.0, 10.0
+# After a helper's press: how long its requests may take, and for how long
+# there have to be none for the screen to be taken as done.
+_ANSWERED, _CALM = 10.0, 0.4
+# What a verdict that a helper gave begins with.
+_BY_HELPER = "세션 판정: "
 # Seconds by which the word of a Ctrl+C can trail the loss of the browser it
 # took along.
 _LAG = 0.3
@@ -333,15 +342,19 @@ def record(
     say: Callable[[str], None],
     *,
     tick: int = _TICK,
+    desk: helper.Desk | None = None,
 ) -> Summary:
     """Record what the browser does until the person ends the run.
 
     `page` is the browser's first tab, and its whole browser is listened to.
     `keys` gives the lines the person types and `say` shows them a line.
     The run ends when the person says so, when the browser's last window
-    closes, or on Ctrl+C; what was recorded until then is in `book`.
+    closes, or on Ctrl+C; what was recorded until then is in `book`. A helper
+    may work the app if there is a `desk` to take its requests.
     """
-    run = _Run(chosen, steps, layout, indexes, book, keys, say, tick, page=page)
+    run = _Run(
+        chosen, steps, layout, indexes, book, keys, say, tick, page=page, desk=desk
+    )
     return run.go()
 
 
@@ -358,6 +371,7 @@ def record_seated(
     *,
     modes: Sequence[str] = (),
     tick: int = _TICK,
+    desk: helper.Desk | None = None,
 ) -> Summary:
     """Record like `record`, with each of the scenario's people at a seat of their own.
 
@@ -383,6 +397,7 @@ def record_seated(
         engine=engine,
         seating=seating,
         modes=modes,
+        desk=desk,
     )
     return run.go()
 
@@ -403,6 +418,10 @@ class _Stay:
     # The codes the messages on screen could be, and the codes answers named.
     on_screen: list[str] = field(default_factory=list)
     answered: list[str] = field(default_factory=list)
+    # How many rows the answers listed, as the record has it.
+    lists: list[str] = field(default_factory=list)
+    # Whether a helper has read a screen, for a verdict of its to rest on.
+    read_out: bool = False
     pictures: list[str] = field(default_factory=list)
     # Switched on by the person, for a step whose screens must not be kept.
     no_pictures: bool = False
@@ -466,8 +485,10 @@ class _Run:
         engine: Browser | None = None,
         seating: Seating | None = None,
         modes: Sequence[str] = (),
+        desk: helper.Desk | None = None,
     ) -> None:
         self._page = page
+        self._desk = desk
         self._modes = tuple(modes)
         self._engine = engine
         # None when everything happens in the one browser with its profile.
@@ -543,6 +564,7 @@ class _Run:
                     if line is not None and not self._obey(line):
                         asked_to_end = True
                         break
+                    self._serve()
         except KeyboardInterrupt:
             self._interrupted = True
         except EOFError:
@@ -734,6 +756,13 @@ class _Run:
                     "코드를 찾지 않습니다."
                 )
         self._say(how)
+        if self._desk is not None:
+            worked = [site.name for site in self._sites if site.helper]
+            self._say(
+                "다만 세션이 허용 목록에 있는 것을 대신 조작할 수 있습니다"
+                f"(사이트: {', '.join(worked)}). 로그인은 직접 하세요. "
+                "세션이 한 일은 여기에 '세션:'으로 나옵니다."
+            )
 
     def _over(self) -> bool:
         return (
@@ -931,6 +960,8 @@ class _Run:
                 stay.answered += [code for code in named if code not in stay.answered]
         if broken and response is not None:
             note = f"{note}, 받다가 끊김".strip(", ")
+        if listed:
+            stay.lists.append(listed)
         stay.requests += 1
         stay.failed += bad
         self._summary.requests += 1
@@ -1028,12 +1059,16 @@ class _Run:
             self._say(f"모르는 명령입니다. {self._legend}")
         return True
 
-    def _judge(self, verdict: str, reason: str) -> None:
+    def _judge(self, verdict: str, reason: str) -> str:
+        """File a verdict on the step in front, and go on to the next one.
+
+        Returns how the codes that came up stood against the expected ones.
+        """
         stay = self._stay
         step = stay.step
         if step is None:
             self._say("판정할 단계가 없습니다. u나 g로 단계를 고르거나 q로 끝내세요.")
-            return
+            return ""
         # A request the last press set off may still be on its way.
         until = time.time() + _SETTLE
         while time.time() < until and not self._over():
@@ -1090,6 +1125,7 @@ class _Run:
             self._say(f"   코드 대조: {check} (예상 {wanted}, 뜬 것 {came})")
         self._walk.judged()
         self._arrive()
+        return check
 
     def _note(self, words: str) -> None:
         if not words:
@@ -1142,6 +1178,205 @@ class _Run:
         step = self._walk.step
         place = Place.of(step) if step else Place(self._edition)
         self._stays.append(_Stay(time.time(), place, step))
+
+    # What a helper asks for.
+
+    def _serve(self) -> None:
+        """Do what a helper asks, if it asks for something, and answer it."""
+        from playwright.sync_api import Error as BrowserError
+
+        asked = self._desk.asked() if self._desk else None
+        if asked is None:
+            return
+        done, lines = False, ["기록이 끝났습니다."]
+        try:
+            lines = self._lend_hand(asked.words)
+            done = True
+        except RunbotError as error:
+            lines = [str(error)]
+            self._say(f"세션: 하지 못했습니다. {self._veiled(lines[0])}")
+        except BrowserError:
+            # Not in its own words, which can quote the page.
+            lines = ["브라우저가 답하지 않아 하지 못했습니다."]
+        finally:
+            asked.answer(done, [self._veiled(line) for line in lines])
+
+    def _veiled(self, text: str) -> str:
+        assert self._desk is not None
+        return helper.veiled(text, self._desk.values)
+
+    def _lend_hand(self, words: Sequence[str]) -> list[str]:
+        """Do one thing for a helper, and return what to tell it."""
+        what, *rest = words or ("",)
+        if helper.ASKED.get(what) != len(rest):
+            raise RunbotError(f"모르는 요청입니다: {' '.join(words)}")
+        if what == "look":
+            return self._looked()
+        self._say(f"세션: {self._veiled(' '.join(words))}")
+        if what == "judge":
+            return self._judge_for(*rest)
+        page, site = self._in_hand()
+        if what == "open":
+            helper.open_screen(page, site, rest[0])
+            self._wait_out()
+            if helper.signing_in(page, site):
+                raise RunbotError(
+                    "로그인 화면이 나왔습니다. 로그인은 사용자가 해야 합니다."
+                )
+            name, screen = helper.screen_of(page, site)
+            return [f"화면 '{name}'을 열었습니다.", *_reach(screen)]
+        _, screen = helper.screen_of(page, site)
+        if what == "read":
+            told = helper.read(page, screen)
+            self._stay.read_out = True
+            return told
+        stay = self._stay
+        before = stay.requests, stay.failed, stay.messages, len(stay.lists)
+        if what == "fill":
+            helper.fill(page, screen, rest[0], self._meant(rest[1]))
+            done = f"칸 '{rest[0]}'을 채웠습니다."
+        elif what == "press":
+            helper.press(page, screen, rest[0])
+            done = f"단추 '{rest[0]}'을 눌렀습니다."
+        else:
+            if not rest[0].isdecimal():
+                raise RunbotError("줄은 번호로 적어야 합니다(예: 1).")
+            helper.press_row(page, screen, int(rest[0]))
+            done = f"{rest[0]}번 줄을 눌렀습니다."
+        self._wait_out()
+        # What was read before this is not what is on the screen now.
+        stay.read_out = False
+        requests, failed, shown_up, listed = before
+        told = [
+            f"{done} 요청 {stay.requests - requests}건"
+            f"(실패 {stay.failed - failed}건), 메시지 {stay.messages - shown_up}건."
+        ]
+        told += [f"응답의 목록: {one}" for one in stay.lists[listed:]]
+        if stay.messages > shown_up:
+            told.append(self._codes_so_far(stay))
+        return told
+
+    def _in_hand(self) -> tuple[Page, Site]:
+        """Return the window a helper may work now, and the site that is in it."""
+        step = self._walk.step
+        if step is None:
+            raise RunbotError("마지막 단계까지 지났습니다. 조작할 단계가 없습니다.")
+        name = self._seating.of(step).name if self._seating else ""
+        sitting = self._sittings.get(name)
+        pages = sitting.context.pages if sitting else []
+        if sitting is None or not pages:
+            raise RunbotError(
+                "지금 단계의 창이 닫혀 있습니다. 사용자가 터미널에서 w를 쳐야 합니다."
+            )
+        page = sitting.last if sitting.last in pages else pages[-1]
+        assert page is not None
+        if any(one in self._asking for one in pages):
+            raise RunbotError(
+                "사이트의 확인 창이 떠 있습니다. 사용자가 직접 답해야 합니다."
+            )
+        site = self._site_of(page.url)
+        if site is None or not site.helper:
+            raise RunbotError(
+                "지금 창에 열린 것은 세션이 조작해도 되는 사이트가 아닙니다."
+            )
+        if helper.signing_in(page, site):
+            raise RunbotError("로그인 화면입니다. 로그인은 사용자가 해야 합니다.")
+        return page, site
+
+    def _meant(self, given: str) -> str:
+        """Return the value a helper means, which may be one it does not know."""
+        assert self._desk is not None
+        if not given.startswith(helper.ALIAS):
+            return given
+        alias = given.removeprefix(helper.ALIAS)
+        if alias not in self._desk.values:
+            raise RunbotError(
+                f"별명 '{alias}'이 {helper.values_file().name}에 없습니다. "
+                f"있는 별명: {', '.join(self._desk.values) or '없음'}"
+            )
+        return self._desk.values[alias]
+
+    def _judge_for(
+        self, case: str, number: str, verdict: str, ground: str
+    ) -> list[str]:
+        """File a helper's verdict, if it is on the step that is in front."""
+        step = self._walk.step
+        if step is None or (step.case_id, step.step) != (case, number):
+            # The person may have gone on in the meantime.
+            raise RunbotError("지금 단계가 아닙니다. look으로 다시 확인하세요.")
+        mark = marks.read(verdict)
+        if mark.kind is not Kind.VERDICT or mark.words:
+            raise RunbotError(f"판정은 {', '.join(marks.VERDICTS)} 가운데 하나입니다.")
+        if not ground.strip():
+            raise RunbotError("판정의 근거를 함께 적어야 합니다.")
+        if mark.verdict == marks.PASSED and not self._stay.read_out:
+            raise RunbotError(
+                "마지막으로 조작한 뒤에 화면을 읽지 않아 통과로 판정할 수 없습니다. "
+                "read로 먼저 확인하세요."
+            )
+        reason = self._veiled(" ".join(ground.split()))
+        check = self._judge(mark.verdict, f"{_BY_HELPER}{reason}")
+        judged = f"{case} {number}단계를 '{mark.verdict}'로 적었습니다."
+        return [f"{judged} 코드 대조: {check}." if check else judged, *self._looked()]
+
+    def _looked(self) -> list[str]:
+        """Tell a helper which step is in front, and what it can do there."""
+        step = self._walk.step
+        if step is None:
+            return ["마지막 단계까지 지났습니다."]
+        told = [
+            f"단계: {step.case_id} {step.step} "
+            f"({self._walk.at + 1}/{len(self._walk.steps)}번째)"
+        ]
+        for name, words in (
+            ("수행", step.actor),
+            ("화면", step.screen),
+            ("할 일", step.description),
+            ("예상 결과", step.expected),
+        ):
+            told.append(f"{name}: {words.first or words.second}")
+        if step.codes:
+            told.append(f"예상 코드: {' '.join(step.codes)}")
+        stay = self._stay
+        told.append(
+            f"지금까지: 요청 {stay.requests}건(실패 {stay.failed}건), "
+            f"메시지 {stay.messages}건"
+        )
+        if stay.messages:
+            told.append(self._codes_so_far(stay))
+        try:
+            page, site = self._in_hand()
+        except RunbotError as error:
+            return [*told, f"조작할 수 없음: {error}"]
+        told.append(f"열 수 있는 화면: {', '.join(site.screens) or '없음'}")
+        try:
+            name, screen = helper.screen_of(page, site)
+        except RunbotError:
+            told.append("열린 화면: 허용 목록에 없는 화면")
+        else:
+            told += [f"열린 화면: {name}", *_reach(screen)]
+        assert self._desk is not None
+        if self._desk.values:
+            told.append(f"쓸 수 있는 별명: {', '.join(self._desk.values)}")
+        return told
+
+    def _codes_so_far(self, stay: _Stay) -> str:
+        unknown = stay.verdicts.count(NO_CODE)
+        return f"이 단계에서 뜬 메시지의 코드: {' '.join(stay.on_screen) or '없음'}" + (
+            f" (코드를 못 찾은 문구 {unknown}건)" if unknown else ""
+        )
+
+    def _wait_out(self) -> None:
+        """Let what a helper set off come to its end, as far as it does so soon."""
+        until = time.time() + _ANSWERED
+        calm = time.time() + _CALM
+        while time.time() < until and not self._over():
+            self._pump()
+            self._settle()
+            if self._flying:
+                calm = time.time() + _CALM
+            elif time.time() >= calm:
+                break
 
     def _show(self) -> None:
         step = self._walk.step
@@ -1719,6 +1954,17 @@ class _Run:
             for name in dict.fromkeys(names)
             if name in self._sittings
         ]
+
+
+def _reach(screen: Screen) -> list[str]:
+    """Say what there is on a screen for a helper to work."""
+    told = [
+        f"누를 단추: {', '.join(screen.press) or '없음'}",
+        f"채울 칸: {', '.join(screen.fill) or '없음'}",
+    ]
+    if screen.grid and screen.grid.press_rows:
+        told.append("목록의 줄을 누를 수 있음")
+    return told
 
 
 def _left_out(site: Site, address: str) -> bool:

@@ -131,6 +131,14 @@ def scenario_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def values_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep every test away from the real aliases; there are none until written."""
+    path = tmp_path / "values.toml"
+    monkeypatch.setenv("RUNBOT_VALUES", str(path))
+    return path
+
+
 @pytest.fixture
 def layout(scenario_file: Path) -> Layout:
     """The layout of the made-up workbooks (see fake_book.py), from the settings."""

@@ -40,6 +40,22 @@ code_fields = ["messageCode"]                          # 응답에서 메시지 
 no_photo = '/members/\d+/password$'                    # 사진을 찍지 않을 화면 (없어도 됨)
 no_photo_showing = [".panel.new-password"]             # 이것이 보이는 동안은 찍지 않습니다. 주소가 따로 없는 화면에 씁니다 (없어도 됨)
 
+# `browser record --helper`에서 세션이 대신 조작해도 되는 화면입니다. 여기에 이름을 붙여 적은 것만 됩니다.
+# 이 표가 있어도 사이트에 helper = true가 없으면 아무것도 하지 못합니다.
+# 조회, 탭, 닫기처럼 데이터를 바꾸지 않는 것만 적으세요.
+[shop-local.screens."주문 목록"]
+path = "orders"                                        # 사이트 주소 뒤의 경로
+press = { "조회" = ".search button.find" }              # 누를 단추
+fill = { "상태" = "select#state", "주문자" = "#buyer" }  # 채울 칸이나 고를 상자
+read = { "고른 주문의 상태" = ".detail .state" }         # 글자를 그대로 알려 줄 자리
+filled = { "고른 주문의 주문자" = ".detail .buyer" }     # 있는지 비었는지만 알려 줄 자리
+
+[shop-local.screens."주문 목록".grid]                   # 화면의 목록 (없어도 됨)
+header = ".orders th"                                  # 칸의 머리글과 칸. CSS 선택자만 적습니다
+cells = ".orders tbody td"
+values = ["번호", "상태", "주문일"]                      # 값을 알려 줄 칸의 머리글. 나머지는 있음/빔만 알려 줍니다
+press_rows = true                                      # 줄을 눌러도 되는지
+
 [shop-local.modes.dark]               # --mode dark
 cookies = { theme = "dark" }
 shown_by = "body.dark"                # 모드가 적용됐다는 증거. 없으면 그 화면은 검사하지 않습니다
@@ -49,7 +65,7 @@ local_storage = { lang = "en" }
 shown_by = 'html[lang="en"]'
 
 # 다른 환경의 같은 앱은 like로 물려받고 다른 것만 적습니다.
-# url, auto_login, portal은 물려받지 않으므로 사이트마다 직접 적어야 합니다.
+# url, auto_login, portal, helper는 물려받지 않으므로 사이트마다 직접 적어야 합니다.
 [shop-dev]
 like = "shop-local"
 url = "https://shop-dev.example.com/admin"

@@ -243,3 +243,49 @@ def test_refuses_an_address_outside_the_site(sites_file: Path, path: str) -> Non
 
     with pytest.raises(RunbotError):
         find("local").address(path)
+
+
+def test_a_helper_is_let_in_only_by_the_sites_own_table(sites_file: Path) -> None:
+    screens = """
+[local.screens."목록"]
+path = "orders"
+press = { "조회" = "#look" }
+
+[local.screens."목록".grid]
+header = "th"
+cells = "td"
+values = ["상태"]
+"""
+    allowed = TWO_SITES.replace("auto_login = true", "auto_login = true\nhelper = true")
+    sites_file.write_text(allowed + screens, encoding="utf-8")
+
+    local, dev = find("local"), find("dev")
+
+    assert local.helper
+    assert local.screens["목록"].press == {"조회": "#look"}
+    grid = local.screens["목록"].grid
+    assert grid is not None
+    assert (grid.values, grid.press_rows) == (("상태",), False)
+    # The screens are the same app's, but whether they may be worked is not.
+    assert dev.screens == local.screens
+    assert not dev.helper
+
+
+@pytest.mark.parametrize(
+    ("screen", "told"),
+    [
+        ('press = { "조회" = "#look" }', "path이 없습니다"),
+        ('path = "a"\nclick = { "조회" = "#look" }', "모르는 항목 click"),
+        ('path = "a"\npress = ["#look"]', "press은 이름"),
+        ('path = "a"\ngrid = { header = "th" }', "cells이 없습니다"),
+    ],
+)
+def test_says_what_is_wrong_with_a_screen(
+    sites_file: Path, screen: str, told: str
+) -> None:
+    sites_file.write_text(
+        f'{TWO_SITES}\n[local.screens."목록"]\n{screen}\n', encoding="utf-8"
+    )
+
+    with pytest.raises(RunbotError, match=told):
+        find("local")

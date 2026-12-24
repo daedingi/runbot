@@ -30,3 +30,6 @@ screens/
 
 # How a team lays out its scenario workbooks: its own sheet and column names
 scenario.toml
+
+# What the aliases a helper may use stand for: real user IDs
+values.toml

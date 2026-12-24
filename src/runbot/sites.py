@@ -28,6 +28,8 @@ _SITE = (
     "sweep",
     "record",
     "modes",
+    "helper",
+    "screens",
 )
 _SIGN_IN = ("id", "password", "submit", "signed_in", "rejected", "needs_code")
 _SIGN_OUT = ("open", "confirm")
@@ -41,6 +43,8 @@ _RECORD = (
     "no_photo_showing",
 )
 _MODE = ("cookies", "local_storage", "shown_by")
+_SCREEN = ("path", "press", "fill", "read", "filled", "grid")
+_GRID = ("header", "cells", "values", "press_rows")
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,42 @@ class RecordSettings:
 
 
 @dataclass(frozen=True)
+class Grid:
+    """The list on a screen, drawn as cells that only their places put in rows.
+
+    Plain CSS, because the page itself is asked for all the cells at once.
+    """
+
+    header: str
+    cells: str
+    # The columns, by the words over them, whose values a helper may be told.
+    # Of any other it is told whether a cell has something in it.
+    values: tuple[str, ...] = ()
+    # Whether a helper may press a row of it.
+    press_rows: bool = False
+
+
+@dataclass(frozen=True)
+class Screen:
+    """What a helper may do on one screen, each thing by a name of its own.
+
+    A helper is another program that works the app during a recording (see
+    helper.py). It gives a name from here and never a selector, so what is
+    not written down cannot be reached.
+    """
+
+    # Within the site, as `Site.address` takes it.
+    path: str
+    press: Mapping[str, str] = field(default_factory=dict)
+    fill: Mapping[str, str] = field(default_factory=dict)
+    # Places whose text a helper may be told, and places of which it is told
+    # only whether there is something in them.
+    read: Mapping[str, str] = field(default_factory=dict)
+    filled: Mapping[str, str] = field(default_factory=dict)
+    grid: Grid | None = None
+
+
+@dataclass(frozen=True)
 class Site:
     """One web app in one environment."""
 
@@ -130,6 +170,11 @@ class Site:
     # None until the site's own table describes it: nothing is recorded on a
     # guess of where a site signs people in.
     record: RecordSettings | None = None
+    # Whether a helper may work the site at all. Like `auto_login`, off unless
+    # the site's own table switches it on.
+    helper: bool = False
+    # The screens a helper may work, by name.
+    screens: Mapping[str, Screen] = field(default_factory=dict)
 
     def address(self, path: str) -> str:
         """Return the full address of `path`, which must be a page of this site.
@@ -224,9 +269,9 @@ def _resolved(
         raise RunbotError(f"사이트 '{name}': like가 돌아서 자신을 가리킵니다.")
     merged = _laid_over(_resolved(model, tables, (*seen, name)), own)
     # Where a site is, which portal it is, and whether it may be signed in to
-    # automatically, is never taken from another site: each one has to say so
-    # itself.
-    for key in ("url", "auto_login", "portal"):
+    # automatically or worked by a helper, is never taken from another site:
+    # each one has to say so itself.
+    for key in ("url", "auto_login", "portal", "helper"):
         merged.pop(key, None)
         if key in own:
             merged[key] = own[key]
@@ -319,6 +364,10 @@ def _site(name: str, values: dict[str, Any]) -> Site:
     modes = _Table(
         f"{where}의 modes", listed, tuple(listed) if isinstance(listed, dict) else ()
     )
+    drawn = values.get("screens", {})
+    screens = _Table(
+        f"{where}의 screens", drawn, tuple(drawn) if isinstance(drawn, dict) else ()
+    )
     return Site(
         name=name,
         url=url,
@@ -330,6 +379,8 @@ def _site(name: str, values: dict[str, Any]) -> Site:
         modes={mode: _mode(modes.part(mode, _MODE)) for mode in modes.values},
         sweep=_sweep(table.part("sweep", _SWEEP)),
         record=_record(table.part("record", _RECORD)),
+        helper=table.flag("helper"),
+        screens={name: _screen(screens.part(name, _SCREEN)) for name in screens.values},
     )
 
 
@@ -390,4 +441,24 @@ def _record(table: _Table | None) -> RecordSettings | None:
         code_fields=tuple(table.texts("code_fields")),
         no_photo=table.pattern("no_photo"),
         no_photo_showing=tuple(table.texts("no_photo_showing")),
+    )
+
+
+def _screen(table: _Table | None) -> Screen:
+    assert table is not None
+    grid = table.part("grid", _GRID)
+    return Screen(
+        path=table.need("path"),
+        press=table.pairs("press"),
+        fill=table.pairs("fill"),
+        read=table.pairs("read"),
+        filled=table.pairs("filled"),
+        grid=Grid(
+            header=grid.need("header"),
+            cells=grid.need("cells"),
+            values=tuple(grid.texts("values")),
+            press_rows=grid.flag("press_rows"),
+        )
+        if grid
+        else None,
     )

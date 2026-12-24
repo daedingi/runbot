@@ -20,6 +20,7 @@ from runbot import (
     csvfile,
     desktop,
     editions,
+    helper,
     history,
     logbook,
     marks,
@@ -190,8 +191,45 @@ def _add_browser_commands(group: argparse.ArgumentParser) -> None:
         metavar="<모드>",
         help="창을 이 모드로 열기 (--people과 함께, 여러 번 쓸 수 있음, 예: en)",
     )
+    recording.add_argument(
+        "--helper",
+        action="store_true",
+        help="세션이 `runbot browser hand`로 화면을 대신 조작하게 하기 "
+        "(사이트 설정의 허용 목록에 있는 것만, 로그인은 사람이 함)",
+    )
     _add_browser_options(recording, headless=False)
     recording.set_defaults(handler=_browser_command(_browser_record))
+
+    hand = commands.add_parser(
+        "hand",
+        help="`browser record --helper`로 기록 중인 화면을 세션이 대신 조작",
+    )
+    _add_hand_commands(hand)
+    hand.set_defaults(handler=_browser_hand)
+
+
+def _add_hand_commands(group: argparse.ArgumentParser) -> None:
+    asked = group.add_subparsers(dest="asked", metavar="<요청>", required=True)
+    for name, told, words in (
+        ("look", "지금 단계와 할 수 있는 것 보기", ()),
+        ("open", "허용된 화면 열기", ("<화면>",)),
+        (
+            "fill",
+            "칸을 채우거나 항목 고르기 (값 대신 @별명을 쓸 수 있음)",
+            ("<칸>", "<값>"),
+        ),
+        ("press", "단추 누르기", ("<단추>",)),
+        ("row", "목록의 줄 누르기", ("<줄 번호>",)),
+        ("read", "허용된 만큼 화면 읽기", ()),
+        (
+            "judge",
+            "지금 단계를 판정하고 다음 단계로 가기",
+            ("<케이스>", "<단계>", "<판정>", "<근거>"),
+        ),
+    ):
+        one = asked.add_parser(name, help=told)
+        for at, word in enumerate(words):
+            one.add_argument(f"word{at}", metavar=word)
 
 
 def _add_browser_options(
@@ -440,6 +478,10 @@ def _browser_record(args: argparse.Namespace) -> int:
     if args.mode and not args.people:
         raise RunbotError("--mode는 --people과 함께 쓸 때만 됩니다.")
     record.ready(chosen, args.mode)
+    values: dict[str, str] = {}
+    if args.helper:
+        helper.ready(chosen)
+        values = helper.read_values()
     if not _at_terminal():
         raise RunbotError(
             "단계의 판정은 사용자가 직접 입력해야 합니다. "
@@ -454,19 +496,28 @@ def _browser_record(args: argparse.Namespace) -> int:
     steps = record.chosen_steps(every_step, args.sheet, args.case)
     # Who sits where is worked out before anything is made or opened.
     seating = seats.plan(layout, every_step, chosen) if args.people else None
-    book.open()
+    desk = helper.Desk(values) if args.helper else None
 
     # Imported here so that other commands start without the browser library.
     from playwright.sync_api import Error as BrowserError
 
     summary: record.Summary | None = None
     try:
+        book.open()
         if seating is None:
             with browser.open_browser(
                 channel=args.channel, headless=args.headless
             ) as page:
                 summary = record.record(
-                    page, chosen, steps, layout, indexes, book, _keyboard(), _tell
+                    page,
+                    chosen,
+                    steps,
+                    layout,
+                    indexes,
+                    book,
+                    _keyboard(),
+                    _tell,
+                    desk=desk,
                 )
         else:
             # A browser nobody is signed in to, and that a Ctrl+C leaves
@@ -485,6 +536,7 @@ def _browser_record(args: argparse.Namespace) -> int:
                     _keyboard(),
                     _tell,
                     modes=args.mode,
+                    desk=desk,
                 )
     except BrowserError:
         if summary is None:
@@ -495,6 +547,9 @@ def _browser_record(args: argparse.Namespace) -> int:
         # browser library has left to say about the lost connection would
         # come after the last line here, as if something had gone wrong.
         logging.getLogger("asyncio").setLevel(logging.CRITICAL)
+    finally:
+        if desk is not None:
+            desk.close()
     # Over the mark that asked for the next command.
     print("\r  \r", end="", file=sys.stderr, flush=True)
     for notice in summary.notices:
@@ -503,6 +558,16 @@ def _browser_record(args: argparse.Namespace) -> int:
     print(f"{ended}{summary.line()}을 {args.out}에 적었습니다.")
     # What a shell expects of a command that Ctrl+C ended.
     return 130 if summary.interrupted else 0
+
+
+def _browser_hand(args: argparse.Namespace) -> int:
+    words = [getattr(args, f"word{at}") for at in range(helper.ASKED[args.asked])]
+    answer = helper.ask([args.asked, *words])
+    told = "\n".join(answer.lines)
+    if not answer.done:
+        raise RunbotError(told)
+    print(told)
+    return 0
 
 
 def _account_add(args: argparse.Namespace) -> int:

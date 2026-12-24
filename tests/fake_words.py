@@ -18,6 +18,7 @@ KOREAN = {
     "M-205": "{0} 주문을 취소할까요?",
     "M-206": '"이름"을 먼저 입력하세요.',
     "M-207": "권한이 없습니다.<br>관리자에게 문의하세요.",
+    "M-208": "찾는 출입 기록이 하나도 없네요.",
     "LBL_NAME": "이름",
 }
 ENGLISH = {
@@ -28,6 +29,7 @@ ENGLISH = {
     "M-205": "Cancel {0} order(s)? (Yes/No)",
     "M-206": 'Enter "name" first.',
     "M-207": "You don't have permission.<br>Ask the administrator.",
+    "M-208": "No such entry in the log at all.",
     "LBL_NAME": "Name",
 }
 
